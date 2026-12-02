@@ -180,7 +180,7 @@ private struct AboutTab: View {
 
             Section("Author") {
                 Link(destination: profile) {
-                    Label("Nguyễn Thành Đạt (@ntd4996)", systemImage: "person.crop.circle")
+                    Label("Dat NT (@ntd4996)", systemImage: "person.crop.circle")
                 }
                 Link(destination: repo) {
                     Label("github.com/ntd4996/agentpet", systemImage: "chevron.left.forwardslash.chevron.right")

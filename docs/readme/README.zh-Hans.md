@@ -135,7 +135,7 @@ Swift + SwiftUI，一个用于智能体事件的 Unix-socket 守护进程，以�
 - ⭐ **[给仓库点 Star](https://github.com/ntd4996/agentpet)**，让更多人发现它。
 - ☕ **[请我喝杯咖啡](https://buymeacoffee.com/ntd4996)**，为更多功能加油。
 
-由 **[Nguyễn Thành Đạt (@ntd4996)](https://github.com/ntd4996)** 开发。
+由 **[Dat NT (@ntd4996)](https://github.com/ntd4996)** 开发。
 
 ## 致谢
 
