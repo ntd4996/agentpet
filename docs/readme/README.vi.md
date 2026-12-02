@@ -135,7 +135,7 @@ Nếu AgentPet giúp bạn đỡ phải lật terminal, đây là cách giúp l�
 - ⭐ **[Tặng sao cho repo](https://github.com/ntd4996/agentpet)** để nhiều người biết tới hơn.
 - ☕ **[Mời mình một ly cà phê](https://buymeacoffee.com/ntd4996)** nếu bạn muốn tiếp thêm động lực.
 
-Thực hiện bởi **[Nguyễn Thành Đạt (@ntd4996)](https://github.com/ntd4996)**.
+Thực hiện bởi **[Dat NT (@ntd4996)](https://github.com/ntd4996)**.
 
 ## Ghi nhận
 
