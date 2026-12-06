@@ -135,7 +135,7 @@ AgentPet がターミナル探しを減らせたなら、こんな応援がで�
 - ⭐ **[リポジトリにスター](https://github.com/ntd4996/agentpet)** して、より多くの人に届けてください。
 - ☕ **[コーヒーをおごる](https://buymeacoffee.com/ntd4996)** と、さらなる機能開発の励みになります。
 
-開発: **[Nguyễn Thành Đạt (@ntd4996)](https://github.com/ntd4996)**
+開発: **[Dat NT (@ntd4996)](https://github.com/ntd4996)**
 
 ## 謝辞
 

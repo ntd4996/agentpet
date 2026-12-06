@@ -6,7 +6,7 @@ export type Person = { login: string; name: string; role: string; avatar_url: st
 
 // Founders are listed first; everyone is shown with the same card.
 export const FOUNDERS: Person[] = [
-  { login: "ntd4996", name: "Nguyễn Thành Đạt", role: "Founder & maintainer", avatar_url: "https://avatars.githubusercontent.com/u/46896275?v=4", html_url: "https://github.com/ntd4996" },
+  { login: "ntd4996", name: "Dat NT", role: "Founder & maintainer", avatar_url: "https://avatars.githubusercontent.com/u/46896275?v=4", html_url: "https://github.com/ntd4996" },
   { login: "hoangphison", name: "Sơn Hoàng", role: "Cofounder", avatar_url: "https://avatars.githubusercontent.com/u/9270621?v=4", html_url: "https://github.com/hoangphison" },
 ];
 export const FOUNDER_LOGINS = new Set(FOUNDERS.map((f) => f.login));
