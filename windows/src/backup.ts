@@ -80,7 +80,9 @@ export function applyBackup(b: BackupFile, ls: Storage = localStorage): number {
     // Free imported values first: a larger replacement can otherwise prevent
     // restoring an earlier key even though the complete old snapshot fits.
     for (const k of Object.keys(b.data)) ls.removeItem(k);
-    for (const [k, v] of Object.entries(old)) ls.setItem(k, v);
+    for (const [k, v] of Object.entries(old)) {
+      try { ls.setItem(k, v); } catch { /* best effort */ }
+    }
     throw e;
   }
   for (const k of Object.keys(old)) if (!(k in b.data)) ls.removeItem(k);

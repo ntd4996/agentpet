@@ -43,6 +43,23 @@ test("failure at each write restores snapshot without touching device or foreign
   }
 });
 
+test("rollback write failure still restores remaining keys and rethrows the original error", () => {
+  const originalError = new Error("Import failed");
+  const rollbackError = new Error("Rollback failed");
+  const ls = new QuotaStorage({ ...old, ap_d: "DDDD" }, 100);
+  const setItem = ls.setItem.bind(ls);
+  ls.setItem = (k, v) => {
+    if (k === "ap_c") throw originalError;
+    if (k === "ap_a" && v === old.ap_a) throw rollbackError;
+    setItem(k, v);
+  };
+
+  let thrown;
+  try { applyBackup(backup, ls); } catch (e) { thrown = e; }
+  assert.deepEqual(snapshot(ls), { ap_b: old.ap_b, ap_d: "DDDD" });
+  assert.equal(thrown, originalError);
+});
+
 test("successful restore replaces only AgentPet backup keys", () => {
   const ls = new QuotaStorage({ ...old, ap_stale: "stale", foreign: "keep" }, 100);
   assert.equal(applyBackup(backup, ls), 3);
