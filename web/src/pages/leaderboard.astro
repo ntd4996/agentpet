@@ -206,10 +206,10 @@ import Hero from "../components/Hero.astro";
       const owner = p.owner ? esc(p.owner) : "";
       const initial = (p.name || "?").charAt(0).toUpperCase();
       const preview = p.thumb
-        ? `<img src="${p.thumb}" alt="" class="pixel-art h-10 w-10 object-contain" />`
+        ? `<img src="${esc(p.thumb)}" alt="" class="pixel-art h-10 w-10 object-contain" />`
         : `<span class="care-fallback absolute font-display text-sm font-bold" style="color:${color}">${esc(initial)}</span><canvas class="care-thumb relative h-10 w-10" width="80" height="80" data-slug="${slug(p.id || "")}"></canvas>`;
       const ownerTag = owner
-        ? `<a href="https://github.com/${owner}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs text-muted hover:text-brand-700">${p.ownerAvatar ? `<img src="${p.ownerAvatar}" class="h-4 w-4 rounded-full" alt="" />` : ""}${owner}</a>`
+        ? `<a href="https://github.com/${owner}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs text-muted hover:text-brand-700">${p.ownerAvatar ? `<img src="${esc(p.ownerAvatar)}" class="h-4 w-4 rounded-full" alt="" />` : ""}${owner}</a>`
         : `<span class="text-xs text-faint">someone</span>`;
       const metricBig = metric === "tokens" ? tokenLabel(p.tokens) : metric === "sessions" ? String(p.meals) : "Lv " + dispLv;
       const metricSub = metric === "tokens" ? "tokens" : metric === "sessions" ? "sessions · Lv " + dispLv : p.xp.toLocaleString() + " XP";
@@ -284,7 +284,7 @@ import Hero from "../components/Hero.astro";
 
       paginate("lb-creators", lb.creators || [], (u: any, i: number) => {
         const login = esc(u.login);
-        const avatar = u.avatar ? `<img src="${u.avatar}" alt="" class="h-9 w-9 shrink-0 rounded-full" />` : `<span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-emerald-50 text-emerald-600 font-display font-bold">${login.charAt(0).toUpperCase()}</span>`;
+        const avatar = u.avatar ? `<img src="${esc(u.avatar)}" alt="" class="h-9 w-9 shrink-0 rounded-full" />` : `<span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-emerald-50 text-emerald-600 font-display font-bold">${login.charAt(0).toUpperCase()}</span>`;
         return `
         <a href="/creator/${login}" class="flex items-center gap-3 rounded-2xl border border-line bg-white px-3 py-2 transition hover:border-brand-300 hover:bg-brand-50/40">
           <span class="w-6 shrink-0 text-center font-display text-sm font-bold ${i < 3 ? "text-emerald-600" : "text-faint"}">${i + 1}</span>
@@ -299,7 +299,7 @@ import Hero from "../components/Hero.astro";
         return `
         <a href="https://github.com/${login}" target="_blank" rel="noopener" class="flex items-center gap-3 rounded-2xl border border-line bg-white px-3 py-2 transition hover:border-brand-300 hover:bg-brand-50/40">
           <span class="w-6 shrink-0 text-center font-display text-sm font-bold ${i < 3 ? "text-accent-600" : "text-faint"}">${i + 1}</span>
-          <img src="${u.avatar}" alt="" class="h-9 w-9 shrink-0 rounded-full" />
+          <img src="${esc(u.avatar)}" alt="" class="h-9 w-9 shrink-0 rounded-full" />
           <span class="min-w-0 flex-1 truncate font-display font-semibold text-ink">${login}</span>
           <span class="shrink-0 text-sm font-medium text-muted">${u.count} like${u.count === 1 ? "" : "s"}</span>
         </a>`;

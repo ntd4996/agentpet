@@ -441,6 +441,7 @@ const clouds = Array.from({ length: N_CLOUDS }, (_, i) => ({
     // nav and like buttons never drift out of sync. Counts come from cached stats.json.
     (() => {
       let mineSet = new Set<string>();
+      const esc = (s: string) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
       function renderAvatar(user: { login: string; avatar: string; isAdmin?: boolean }) {
         const slot = document.getElementById("ap-auth");
@@ -463,7 +464,7 @@ const clouds = Array.from({ length: N_CLOUDS }, (_, i) => ({
             </div>
             <div class="relative">
               <button id="ap-avatar" type="button" class="flex items-center gap-2 rounded-full border border-line bg-white py-1 pl-1 pr-3 shadow-soft transition hover:border-brand-300">
-                <img src="${user.avatar}" alt="" class="h-7 w-7 rounded-full" />
+                <img src="${esc(user.avatar)}" alt="" class="h-7 w-7 rounded-full" />
                 <span class="hidden text-sm font-semibold text-ink sm:inline">${login}</span>
               </button>
               <div id="ap-menu" class="absolute right-0 z-50 mt-2 hidden w-48 rounded-2xl border border-line bg-white p-2 shadow-card">
@@ -492,7 +493,6 @@ const clouds = Array.from({ length: N_CLOUDS }, (_, i) => ({
         const list = document.getElementById("ap-noti-list");
         const badge = document.getElementById("ap-bell-badge");
         if (!bell || !panel || !list || !badge) return;
-        const esc = (s: string) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
         const ago = (t: number) => {
           const d = Math.max(0, Date.now() - t), m = Math.floor(d / 60000), h = Math.floor(m / 60), dy = Math.floor(h / 24);
           return dy ? dy + "d" : h ? h + "h" : m ? m + "m" : "now";

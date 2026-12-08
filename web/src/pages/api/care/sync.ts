@@ -38,7 +38,13 @@ export const POST: APIRoute = async ({ request }) => {
   const thumbOf = (p: any): string | null => {
     const t = p?.thumb;
     if (typeof t !== "string" || t.length > 70_000) return null;
-    return t.startsWith("data:image/png;base64,") ? t : null;
+    // PNG data URL with a structurally valid, non-empty base64 payload (quartets, then an
+    // optional padded tail). Goal: attribute safety (no quotes/whitespace reach <img src>)
+    // and well-formed base64; PNG bytes are NOT validated. No `m` flag: `$` matches only
+    // at the true end, so a trailing newline is rejected.
+    return /^data:image\/png;base64,(?=[A-Za-z0-9+/])(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(t)
+      ? t
+      : null;
   };
   const weekOf = (p: any): string | null => {
     if (!Array.isArray(p?.week)) return null;

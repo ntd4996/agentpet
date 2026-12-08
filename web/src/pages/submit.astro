@@ -129,7 +129,7 @@ const KINDS = KIND_OPTIONS;
           const when = s.reviewed_at ? new Date(s.reviewed_at).toLocaleDateString() : s.created_at ? new Date(s.created_at).toLocaleDateString() : "";
           const link = s.status === "approved" ? `<a href="/pet/${s.slug}" class="text-xs font-semibold text-brand-600 hover:text-brand-700">View in gallery →</a>` : "";
           return `<div class="card flex items-center gap-3 p-3">
-            <span class="grid h-12 w-12 shrink-0 place-items-center rounded-xl border border-line sprite-checker"><img src="${s.previewUrl}" alt="" class="pixel-art max-h-10" loading="lazy" /></span>
+            <span class="grid h-12 w-12 shrink-0 place-items-center rounded-xl border border-line sprite-checker"><img src="${esc(s.previewUrl)}" alt="" class="pixel-art max-h-10" loading="lazy" /></span>
             <span class="min-w-0 flex-1">
               <span class="block truncate font-display font-semibold text-ink">${esc(s.name)}</span>
               <span class="text-xs text-faint">${esc(s.kind)}${when ? " · " + when : ""}</span>

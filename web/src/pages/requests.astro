@@ -51,7 +51,7 @@ import Hero from "../components/Hero.astro";
     function card(r: any) {
       const voted = mine.has(r.id);
       const login = esc(r.login);
-      const avatar = r.avatar ? `<img src="${r.avatar}" class="h-5 w-5 rounded-full" alt="" />` : "";
+      const avatar = r.avatar ? `<img src="${esc(r.avatar)}" class="h-5 w-5 rounded-full" alt="" />` : "";
       const adminBtns = isAdmin ? `
         <div class="mt-2 flex gap-2">
           ${r.status === "open" ? `<button data-fulfill="${r.id}" class="chip !px-3 !py-1 text-xs">Mark fulfilled</button>` : `<button data-reopen="${r.id}" class="chip !px-3 !py-1 text-xs">Reopen</button>`}

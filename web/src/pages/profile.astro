@@ -210,7 +210,7 @@ export const prerender = false;
       const span = Math.max(1, next - floor);      // XP needed to clear it
       const fed = p.lastFedAt ? new Date(p.lastFedAt).toLocaleDateString() : null;
       const thumb = p.thumb
-        ? `<img src="${p.thumb}" alt="" class="pixel-art h-16 w-16 object-contain" />`
+        ? `<img src="${esc(p.thumb)}" alt="" class="pixel-art h-16 w-16 object-contain" />`
         : `<svg viewBox="0 0 24 24" class="h-8 w-8" fill="${color}">${STAGE_ICONS[stage]}</svg>`;
       const toNext = Math.max(0, (next - p.xp) * 5000);
       return `
