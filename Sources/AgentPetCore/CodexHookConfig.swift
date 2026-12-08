@@ -1,5 +1,13 @@
 import Foundation
 
+public enum CodexHookConfigError: LocalizedError, Equatable {
+    case unsupportedLayout
+
+    public var errorDescription: String? {
+        "Codex config.toml has an unsupported layout; set hooks = true in the [features] table manually and try again."
+    }
+}
+
 /// Ensures Codex's hook feature is enabled in `~/.codex/config.toml`. Codex only
 /// reads our `~/.codex/hooks.json` when hooks are on. They are on by default on
 /// recent Codex, but older versions need `[features] hooks = true` (the key
@@ -13,38 +21,107 @@ public enum CodexHookConfig {
         NSHomeDirectory() + "/.codex/config.toml"
     }
 
-    /// True if some uncommented line already enables hooks (either key truthy).
-    static func alreadyEnabled(_ toml: String) -> Bool {
-        for raw in toml.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("#") { continue }
-            let compact = line.replacingOccurrences(of: " ", with: "")
-            // Only the modern `hooks = true` counts. `codex_hooks` is a deprecated
-            // alias that recent Codex (Desktop 5.x) ignores, so a config that only
-            // has `codex_hooks = true` must still get a real `hooks = true` added.
-            if compact.hasPrefix("hooks=true") { return true }
+    /// Keep statement-opening lines at their original indices, but hide lines
+    /// inside multiline values so their contents cannot masquerade as TOML keys
+    /// or table headers. Comments and single-line strings cannot open a value.
+    private static func statementLines(_ lines: [String]) throws -> [String] {
+        var quote: UInt8?
+        var multiline = false
+        var result: [String] = []
+        for line in lines {
+            result.append(multiline ? "" : line)
+            let bytes = Array(line.utf8)
+            var i = 0
+            while i < bytes.count {
+                let byte = bytes[i]
+                if let delimiter = quote {
+                    if delimiter == 34, byte == 92 {
+                        // An escaped quote is content, not a closing delimiter.
+                        // Skipping pairs also handles even/odd backslash runs.
+                        i += 2
+                    } else if byte == delimiter {
+                        var end = i + 1
+                        if multiline {
+                            while end < bytes.count, bytes[end] == delimiter { end += 1 }
+                        }
+                        if !multiline || end - i >= 3 {
+                            quote = nil
+                            multiline = false
+                        }
+                        i = end
+                    } else {
+                        i += 1
+                    }
+                } else if byte == 35 { // comment
+                    break
+                } else if byte == 34 || byte == 39 {
+                    quote = byte
+                    multiline = i + 2 < bytes.count && bytes[i + 1] == byte && bytes[i + 2] == byte
+                    i += multiline ? 3 : 1
+                } else {
+                    i += 1
+                }
+            }
+            if quote != nil, !multiline { throw CodexHookConfigError.unsupportedLayout }
         }
-        return false
+        guard quote == nil else { throw CodexHookConfigError.unsupportedLayout }
+        return result
     }
 
-    /// Returns `toml` with the hooks feature enabled, or `nil` if it was already
-    /// on (so the caller can skip writing).
-    public static func enableHooks(in toml: String) -> String? {
-        if alreadyEnabled(toml) { return nil }
+    /// Finds only the top-level features table, including quoted names and
+    /// trailing comments. Nested tables end its body just like unrelated ones.
+    private static func featuresBody(_ lines: [String]) -> (header: Int, end: Int)? {
+        let pattern = #"^\s*\[\s*(?:features|"features"|'features')\s*\]\s*(?:#.*)?$"#
+        guard let header = lines.firstIndex(where: { $0.range(of: pattern, options: .regularExpression) != nil }) else { return nil }
+        var end = header + 1
+        while end < lines.count, !lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("[") { end += 1 }
+        return (header, end)
+    }
 
+    private static func hooksValueRange(_ line: String) -> Range<String.Index>? {
+        let pattern = #"^\s*(?:hooks|"hooks"|'hooks')\s*=\s*(true|false)\s*(?:#.*)?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        return Range(match.range(at: 1), in: line)
+    }
+
+    /// Only the modern `features.hooks` flag counts. The deprecated alias is
+    /// ignored by recent Codex, and unrelated tables may have their own hooks.
+    static func alreadyEnabled(_ toml: String) -> Bool {
+        guard let lines = try? statementLines(toml.components(separatedBy: "\n")) else { return false }
+        guard let body = featuresBody(lines) else { return false }
+        return (body.header + 1..<body.end).contains { index in
+            hooksValueRange(lines[index]).map { lines[index][$0] == "true" } ?? false
+        }
+    }
+
+    /// Returns `toml` with hooks enabled, or `nil` only if already enabled.
+    /// Throws when the layout cannot safely be edited, rather than reporting a
+    /// successful install while Codex would still ignore hooks.json.
+    public static func enableHooks(in toml: String) throws -> String? {
         var lines = toml.components(separatedBy: "\n")
+        let statements = try statementLines(lines)
 
-        // If a modern `hooks =` key already exists (e.g. set to false), flip it to
-        // true rather than adding a duplicate. A `codex_hooks =` line is left as-is
-        // (deprecated) and we add a real `hooks = true` below.
-        for i in lines.indices {
-            let compact = lines[i].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "")
-            if compact.hasPrefix("hooks=") { lines[i] = "hooks = true"; return lines.joined(separator: "\n") }
+        // simplify: root inline/dotted features still need a full TOML parser.
+        // Refuse them rather than risk adding a duplicate table.
+        let rootEnd = statements.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") } ?? lines.count
+        let rootFeature = #"^\s*(?:features|"features"|'features')\s*[.=]"#
+        if statements[..<rootEnd].contains(where: { $0.range(of: rootFeature, options: .regularExpression) != nil }) {
+            throw CodexHookConfigError.unsupportedLayout
         }
 
-        // Add `hooks = true` under an existing [features] table if present.
-        if let idx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[features]" }) {
-            lines.insert("hooks = true", at: idx + 1)
+        if let body = featuresBody(statements) {
+            for i in body.header + 1..<body.end {
+                let hooksKey = #"^\s*(?:hooks|"hooks"|'hooks')\s*[.=]"#
+                if statements[i].range(of: hooksKey, options: .regularExpression) != nil,
+                   hooksValueRange(statements[i]) == nil { throw CodexHookConfigError.unsupportedLayout }
+                if let range = hooksValueRange(statements[i]) {
+                    if lines[i][range] == "true" { return nil }
+                    lines[i].replaceSubrange(range, with: "true")
+                    return lines.joined(separator: "\n")
+                }
+            }
+            lines.insert("hooks = true", at: body.header + 1)
             return lines.joined(separator: "\n")
         }
 
@@ -58,10 +135,27 @@ public enum CodexHookConfig {
     /// Reads the config (empty if missing), enables hooks if needed, and writes
     /// it back atomically. No-op if already enabled.
     public static func enableHooksOnDisk(path: String = defaultConfigPath()) throws {
-        let existing = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
-        guard let updated = enableHooks(in: existing) else { return }
+        let existing: String
+        do {
+            existing = try String(contentsOfFile: path, encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            existing = ""
+        }
+        guard let updated = try enableHooks(in: existing) else { return }
         let dir = (path as NSString).deletingLastPathComponent
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try Data(updated.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    /// Enable the feature before creating the installation marker (hooks.json).
+    /// If config.toml cannot be read or edited, leave any existing hooks intact.
+    public static func installToDisk(command: String, settingsPath: String, events: [String]) throws {
+        let configPath = ((settingsPath as NSString).deletingLastPathComponent as NSString)
+            .appendingPathComponent("config.toml")
+        // Validate hooks.json too before changing either file.
+        let settings = try HookInstaller.readSettings(path: settingsPath)
+        try enableHooksOnDisk(path: configPath)
+        try HookInstaller.writeSettings(HookInstaller.install(into: settings, command: command, events: events),
+                                        path: settingsPath)
     }
 }

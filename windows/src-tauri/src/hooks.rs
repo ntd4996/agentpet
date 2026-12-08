@@ -272,8 +272,10 @@ fn install_at(kind: &str, home: &std::path::Path, path: &std::path::Path) -> std
         kept.push(make_entry(s.style, event, &cmd));
         map.insert((*event).to_string(), Value::Array(kept));
     }
+    // hooks.json is the installation marker. Do not create or modify it if
+    // Codex's config cannot be read, parsed, or updated.
+    if kind == "codex" { enable_codex_hooks_at(home)?; }
     write_json(&path, &v)?;
-    if kind == "codex" { enable_codex_hooks_at(home); }
     Ok(())
 }
 
@@ -406,26 +408,28 @@ fn pi_extension(binary: &str) -> String {
 
 /// Ensure `[features] hooks = true` in ~/.codex/config.toml (modern key; the
 /// `codex_hooks` alias is ignored by recent Codex).
-fn enable_codex_hooks_at(home: &std::path::Path) {
+fn enable_codex_hooks_at(home: &std::path::Path) -> std::io::Result<()> {
     let path = home.join(".codex").join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let already = text.lines().any(|l| {
-        let c = l.trim().replace(' ', "");
-        !c.starts_with('#') && c.starts_with("hooks=true")
-    });
-    if already { return; }
-    let updated = if let Some(idx) = text.lines().position(|l| l.trim() == "[features]") {
-        let mut lines: Vec<String> = text.lines().map(|s| s.to_string()).collect();
-        lines.insert(idx + 1, "hooks = true".into());
-        lines.join("\n")
-    } else {
-        let mut t = text;
-        if !t.is_empty() && !t.ends_with('\n') { t.push('\n'); }
-        t.push_str("\n[features]\nhooks = true\n");
-        t
-    };
-    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-    let _ = std::fs::write(&path, updated);
+    let text = read_config(&path)?;
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display()))
+    })?;
+    if !doc.contains_key("features") {
+        doc["features"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let features = doc["features"].as_table_like_mut().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "Codex features must be a TOML table")
+    })?;
+    if features.get("hooks").and_then(toml_edit::Item::as_bool) == Some(true) { return Ok(()); }
+    features.insert("hooks", toml_edit::value(true));
+    let mut updated = doc.to_string();
+    // toml_edit renders LF. Follow the file's first newline convention and
+    // normalize first so retained CRLFs never turn into CRCRLFs.
+    if text.find('\n').is_some_and(|index| index > 0 && text.as_bytes()[index - 1] == b'\r') {
+        updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+    std::fs::write(&path, updated)
 }
 
 // ----- jcode (TOML [hooks], usually inside WSL) -----------------------------
@@ -802,6 +806,102 @@ mod timeout_tests {
 #[cfg(test)]
 mod codex_spec_tests {
     use super::*;
+
+    #[test]
+    fn enabling_codex_replaces_false_in_features_only() {
+        let home = migration_tests::temp_home();
+        let path = home.join(".codex/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for text in [
+            "[features]\nhooks = false\n",
+            "[other]\nhooks = true\n[features]\nhooks = false # user setting\nkeep = true\n",
+            "# user config\n[features] # feature flags\n'hooks' = false\n[other]\nhooks = false\n",
+            "features = { hooks = false, keep = true }\n",
+            "[features]\nkeep = true\n[other]\nhooks = false\n",
+            "",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            enable_codex_hooks_at(&home).unwrap();
+            let updated = std::fs::read_to_string(&path).unwrap();
+            let parsed = updated.parse::<toml_edit::DocumentMut>().expect("enabled config must be valid TOML");
+            assert_eq!(parsed["features"]["hooks"].as_bool(), Some(true));
+            let original = text.parse::<toml_edit::DocumentMut>().unwrap();
+            if original.get("other").is_some() {
+                assert_eq!(parsed["other"].to_string(), original["other"].to_string());
+            }
+            enable_codex_hooks_at(&home).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn enabling_codex_does_not_overwrite_invalid_or_unreadable_toml() {
+        let home = migration_tests::temp_home();
+        let path = home.join(".codex/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for bytes in [b"[features\nhooks=false".as_slice(), b"features = false", &[0xff]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(enable_codex_hooks_at(&home).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(enable_codex_hooks_at(&home).is_err());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn enabling_codex_preserves_line_endings() {
+        let home = migration_tests::temp_home();
+        let path = home.join(".codex/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for newline in ["\r\n", "\n"] {
+            for text in [
+                "# user config\n[features]\nhooks = false\nkeep = true\n",
+                "model = 'o3'\n",
+                "[features]\nhooks = true # already enabled\n",
+            ] {
+                let text = text.replace('\n', newline);
+                std::fs::write(&path, &text).unwrap();
+                enable_codex_hooks_at(&home).unwrap();
+                let updated = std::fs::read_to_string(&path).unwrap();
+                assert!(updated.contains(newline));
+                assert!(!updated.replace(newline, "").contains(['\r', '\n']));
+                assert_eq!(updated.parse::<toml_edit::DocumentMut>().unwrap()["features"]["hooks"].as_bool(), Some(true));
+                if text.contains("already enabled") { assert_eq!(updated, text); }
+                enable_codex_hooks_at(&home).unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn installing_codex_does_not_create_or_modify_hooks_when_config_is_invalid() {
+        let home = migration_tests::temp_home();
+        let config = home.join(".codex/config.toml");
+        let hooks = home.join(".codex/hooks.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        for bytes in [b"[features\nhooks=false".as_slice(), b"features = false", &[0xff]] {
+            std::fs::write(&config, bytes).unwrap();
+            assert!(install_at("codex", &home, &hooks).is_err());
+            assert!(!hooks.exists(), "failed install must not look installed");
+            assert!(!is_installed_at("codex", &home));
+
+            let original = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo foreign\"}]}]}}";
+            std::fs::write(&hooks, original).unwrap();
+            assert!(install_at("codex", &home, &hooks).is_err());
+            assert_eq!(std::fs::read_to_string(&hooks).unwrap(), original);
+            assert_eq!(std::fs::read(&config).unwrap(), bytes);
+            std::fs::remove_file(&hooks).unwrap();
+        }
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(install_at("codex", &home, &hooks).is_err());
+        assert!(!hooks.exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn codex_registers_session_end_and_interrupt() {

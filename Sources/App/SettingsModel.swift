@@ -137,12 +137,11 @@ final class SettingsModel: ObservableObject {
         do {
             if installedKinds.contains(kind) {
                 try HookInstaller.uninstallFromDisk(path: spec.settingsPath, events: spec.events, style: spec.style)
+            } else if kind == .codex {
+                try CodexHookConfig.installToDisk(command: hookCommand(for: kind),
+                                                  settingsPath: spec.settingsPath, events: spec.events)
             } else {
                 try HookInstaller.installToDisk(command: hookCommand(for: kind), path: spec.settingsPath, events: spec.events, style: spec.style)
-                // Codex ignores our hooks.json unless its hooks feature is on.
-                if kind == .codex {
-                    try CodexHookConfig.enableHooksOnDisk()
-                }
             }
         } catch {
             installError = error.localizedDescription
