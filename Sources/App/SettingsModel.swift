@@ -18,6 +18,7 @@ final class SettingsModel: ObservableObject {
 
     @Published private(set) var notificationState: NotificationState = .notDetermined
     @Published private(set) var installedKinds: Set<AgentKind> = []
+    @Published private(set) var codexHooksTrusted: Bool = false
     /// Surfaced when an install/uninstall fails (e.g. an agent's settings file is
     /// not valid JSON), so the user sees why instead of a silent no-op.
     @Published var installError: String?
@@ -49,6 +50,11 @@ final class SettingsModel: ObservableObject {
             }
         }
         installedKinds = set
+        if set.contains(.codex), let spec = AgentHooks.spec(for: .codex) {
+            codexHooksTrusted = CodexHookConfig.areAgentPetHooksTrustedOnDisk(hooksPath: spec.settingsPath)
+        } else {
+            codexHooksTrusted = false
+        }
         refreshNotificationState()
     }
 
