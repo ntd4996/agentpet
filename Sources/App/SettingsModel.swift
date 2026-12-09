@@ -87,7 +87,6 @@ final class SettingsModel: ObservableObject {
     func repairStaleHookPathsIfNeeded() {
         let currentPath = Bundle.main.executablePath ?? ""
         guard !currentPath.isEmpty else { return }
-        let expectedCommand = "\"\(currentPath)\" hook"
         for agent in agents where agent.isSupported {
             guard let spec = AgentHooks.spec(for: agent.kind) else { continue }
             // jcode's config is TOML, not JSON, so there is no JSON entry to
@@ -96,34 +95,40 @@ final class SettingsModel: ObservableObject {
                 reinstallIfInstalled(agent.kind)
                 continue
             }
-            guard let settings = try? HookInstaller.readSettings(path: spec.settingsPath) else { continue }
-            guard HookInstaller.isInstalledOnDisk(path: spec.settingsPath,
-                                                  events: spec.events,
-                                                  style: spec.style) else { continue }
-            // Check if any stored hook command references a different binary path.
-            let needsRepair: Bool = {
-                guard let hooks = settings["hooks"] as? [String: Any] else { return false }
-                for event in spec.events {
-                    guard let groups = hooks[event] as? [[String: Any]] else { continue }
-                    for group in groups {
-                        guard let inner = group["hooks"] as? [[String: Any]] else { continue }
-                        for entry in inner {
-                            if let cmd = entry["command"] as? String,
-                               cmd.contains("agentpet") && cmd.contains("hook"),
-                               !cmd.hasPrefix(expectedCommand) {
-                                return true
-                            }
+            Self.repairStaleHookPathsIfNeeded(spec: spec, currentPath: currentPath)
+        }
+    }
+
+    /// The per-file repair keeps launch behavior testable without touching the user's configs.
+    static func repairStaleHookPathsIfNeeded(spec: AgentHookSpec, currentPath: String) {
+        let expectedCommand = "\"\(currentPath)\" hook"
+        guard let settings = try? HookInstaller.readSettings(path: spec.settingsPath) else { return }
+        guard HookInstaller.isInstalledOnDisk(path: spec.settingsPath,
+                                              events: spec.events,
+                                              style: spec.style) else { return }
+        // Check if any stored hook command references a different binary path.
+        let needsRepair: Bool = {
+            guard let hooks = settings["hooks"] as? [String: Any] else { return false }
+            for event in spec.events {
+                guard let groups = hooks[event] as? [[String: Any]] else { continue }
+                for group in groups {
+                    guard let inner = group["hooks"] as? [[String: Any]] else { continue }
+                    for entry in inner {
+                        if let cmd = entry["command"] as? String,
+                           HookInstaller.isOurs(cmd),
+                           !cmd.hasPrefix(expectedCommand) {
+                            return true
                         }
                     }
                 }
-                return false
-            }()
-            guard needsRepair else { continue }
-            try? HookInstaller.installToDisk(command: hookCommand(for: agent.kind),
-                                             path: spec.settingsPath,
-                                             events: spec.events,
-                                             style: spec.style)
-        }
+            }
+            return false
+        }()
+        guard needsRepair else { return }
+        try? HookInstaller.installToDisk(command: "\"\(currentPath)\" hook --agent \(spec.kind.rawValue)",
+                                         path: spec.settingsPath,
+                                         events: spec.events,
+                                         style: spec.style)
     }
 
     private func hookCommand(for kind: AgentKind) -> String {
