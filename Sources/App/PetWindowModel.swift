@@ -79,7 +79,8 @@ final class PetWindowModel: ObservableObject {
         lastPetTime = now
 
         let tier = consecutivePets >= 6 ? 2 : consecutivePets >= 3 ? 1 : 0
-        petReactionLine = Self.petReactions[tier].randomElement() ?? "Hehe~"
+        let rawLine = Self.petReactions[tier].randomElement() ?? "Hehe~"
+        petReactionLine = NSLocalizedString(rawLine, comment: "pet tap reaction")
         petTapCount += 1
 
         isPetted = true
