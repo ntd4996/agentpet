@@ -5,6 +5,7 @@ pub mod hooks;
 pub mod jcode;
 pub mod jcode_usage;
 pub mod limits;
+pub mod pet_pack;
 pub mod server;
 pub mod statemap;
 pub mod transcript;
@@ -304,6 +305,16 @@ async fn get_limits() -> Vec<limits::LimitProvider> {
     // default_paths() only reads a cache (no wsl.exe), so it is cheap; the file
     // reads themselves run on the blocking pool inside probe_claude.
     limits::probe_claude(limits::default_paths()).await.into_iter().collect()
+}
+
+/// Loads optional `messages`, `tapReactions`, and validated `sounds` from a
+/// local pet pack folder (`~/.agentpet/pets/<slug>/pet.json`), if present.
+#[tauri::command]
+async fn load_local_pet_pack(slug: String) -> Option<pet_pack::PetPackPayload> {
+    tauri::async_runtime::spawn_blocking(move || pet_pack::load_local_pack_for_slug(&slug))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -699,7 +710,8 @@ pub fn run() {
             set_hit_rect,
             play_sound,
             get_limits,
-            set_hit_parts
+            set_hit_parts,
+            load_local_pet_pack
         ])
         .setup(|app| {
             // Re-apply newly-added hook events for users who already enabled a

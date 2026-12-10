@@ -3,9 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { Pet, HIT_PAD } from "./pet";
 import { SessionStore, aggregateMood, type AgentEventPayload } from "./state";
 import { BubbleRenderer } from "./bubble";
-import { loadCatalog, savedSlug, saveSlug, rememberPetUrl, selectedPetUrl } from "./catalog";
+import { loadCatalog, savedSlug, saveSlug, rememberPetUrl, selectedPetUrl, getLibrary } from "./catalog";
 import { t, setLang, type Lang } from "./i18n";
 import { bubbleLines, PET_CHAT } from "./activity";
+import {
+  EMPTY_PACK_EXTRAS,
+  DEFAULT_TAP_REACTIONS,
+  getCachedPackExtras,
+  loadPackExtras,
+  resolveSoundData,
+  resolveTapReactionLines,
+  type PetPackExtras,
+} from "./pack";
 import * as care from "./care";
 import * as sync from "./sync";
 import * as usage from "./usage";
@@ -111,13 +120,41 @@ applyPet();
 // sound is a real system sound on Windows (Rust `play_sound`, the macOS
 // Glass/Submarine equivalent); the synthesized chime is only the Linux fallback.
 let audioCtx: AudioContext | null = null;
-function chime(event: "done" | "waiting") {
+let activePack: PetPackExtras = EMPTY_PACK_EXTRAS;
+
+function petJsonUrlForSlug(slug: string | null): string | undefined {
+  if (!slug) return undefined;
+  return getLibrary().find((p) => p.slug === slug)?.petJsonUrl;
+}
+
+async function refreshActivePack(slug: string | null, explicitPetJsonUrl?: string) {
+  if (!slug) { activePack = EMPTY_PACK_EXTRAS; return; }
+  const extras = await loadPackExtras(slug, explicitPetJsonUrl ?? petJsonUrlForSlug(slug));
+  if (myPetSlug() === slug) {
+    activePack = extras;
+    moodLine = "";
+    render();
+  }
+}
+
+async function chime(event: "done" | "waiting", projectPath?: string) {
   const key = event === "done" ? "ap_sound_done" : "ap_sound_waiting";
   const legacy = localStorage.getItem("ap_sound"); // pre-split toggle
   const enabled = localStorage.getItem(key) ?? (legacy === "0" ? "0" : "1");
   if (enabled === "0") return;
-  // Custom uploaded sound wins (mac SoundSettings custom file).
-  const data = localStorage.getItem(`ap_sound_${event}_data`);
+
+  // Target pet for sound: configured project pet (when split is on) else active pet.
+  let targetSlug = myPetSlug();
+  if (projectPath && projectpets.splitEnabled()) {
+    const pid = usage.projectId(projectPath);
+    targetSlug = projectpets.petForProject(pid) || targetSlug;
+  }
+  const pack = targetSlug
+    ? (getCachedPackExtras(targetSlug) ?? await loadPackExtras(targetSlug, petJsonUrlForSlug(targetSlug)))
+    : activePack;
+
+  // Precedence: user uploaded sound -> pet pack sound -> built-in system sound.
+  const data = resolveSoundData(localStorage.getItem(`ap_sound_${event}_data`), pack.sounds[event]);
   if (data) {
     try { void new Audio(data).play(); return; } catch {}
   }
@@ -142,11 +179,11 @@ function chime(event: "done" | "waiting") {
   if (MY_PROJECT) {
     const slug = projectpets.petForProject(MY_PROJECT);
     const url = slug ? projectpets.libUrlForSlug(slug) : null;
-    if (url) { pet.load(url); return; }
+    if (url) { pet.load(url); void refreshActivePack(slug); return; }
   }
   // Library selection (Browse/Create) wins; legacy ap_pet_custom still honoured.
   const url = selectedPetUrl();
-  if (url) { pet.load(url); return; }
+  if (url) { pet.load(url); void refreshActivePack(myPetSlug()); return; }
   // First run: no selection yet , pick a starter from the catalog.
   for (;;) {
     const pets = await loadCatalog();
@@ -156,6 +193,7 @@ function chime(event: "done" | "waiting") {
       saveSlug(chosen.slug);
       localStorage.setItem("ap_pet_url", chosen.spritesheetUrl);
       pet.load(chosen.spritesheetUrl);
+      void refreshActivePack(chosen.slug, chosen.petJsonUrl);
       return;
     }
     await new Promise((r) => setTimeout(r, 15000));
@@ -193,9 +231,9 @@ function evaluateCareMetrics() {
 }
 
 function pickMoodLine(mood: string) {
-  // Custom/system pools; working/waiting fall back to the PetChat lines so the
+  // Custom/pack/system pools; working/waiting fall back to the PetChat lines so the
   // simple-bubble mode (multi-agent off) always has something to say.
-  let pool = bubbleLines(null, mood);
+  let pool = bubbleLines(null, mood, activePack.messages);
   if (!pool.length) pool = PET_CHAT[mood] ?? [];
   // A nearly spent subscription makes the idle pet anxious (mac CareChat.idlePool).
   if (mood === "idle" && limits.limitLow(limits.cached())) pool = [...pool, ...limits.ANXIOUS.map(t)];
@@ -237,7 +275,7 @@ function render() {
     if (!moodLine) pickMoodLine(mood);
     bubble.renderLine(reactiveActive ? reactiveLine : moodLine);
   } else if (mood === "working" || mood === "waiting") {
-    bubble.render(sessions.filter((s) => s.state !== "idle" && s.state !== "registered"));
+    bubble.render(sessions.filter((s) => s.state !== "idle" && s.state !== "registered"), activePack.messages);
   } else if (mood === "celebrate") {
     bubble.renderLine(moodLine || t("Done"));
   } else if (mood === "done") {
@@ -330,7 +368,7 @@ function maybeNotify(e: AgentEventPayload) {
   // Chimes + notifications fire once , the main window only.
   if (!IS_MAIN) return;
   if (e.state !== "done" && e.state !== "waiting") return;
-  chime(e.state === "done" ? "done" : "waiting");
+  void chime(e.state === "done" ? "done" : "waiting", e.project);
   if (!notifyReady || localStorage.getItem("ap_notify") === "0") return;
   const proj = projectLabel(e.project || "") || e.agent;
   // Same copy as the macOS notifications.
@@ -424,6 +462,7 @@ listen<{ slug: string; url: string }>("set-pet", (e) => {
   pet.load(e.payload.url);
   saveSlug(e.payload.slug);
   rememberPetUrl(e.payload.url);
+  void refreshActivePack(e.payload.slug);
 });
 // Language changed from Settings , re-render the bubble in the new language.
 listen<Lang>("lang-changed", (e) => { setLang(e.payload); render(); });
@@ -472,13 +511,45 @@ function inHitRect(e: MouseEvent): boolean {
 // bubble and the sprite and the empty sides of the bubble row, which are
 // body/#pet-root, not the canvas. Pressing there used to be swallowed (not
 // passed to the window below) yet did nothing, so the pet felt stuck.
+let pressPos: { x: number; y: number } | null = null;
+let lastTapAt = 0;
+let consecutiveTaps = 0;
+let tapCooldownUntil = 0;
+
+function triggerPetTap() {
+  const now = Date.now();
+  if (now < tapCooldownUntil) return;
+  tapCooldownUntil = now + 400;
+  consecutiveTaps = now - lastTapAt < 3000 ? consecutiveTaps + 1 : 1;
+  lastTapAt = now;
+  const tier = consecutiveTaps >= 6 ? 2 : consecutiveTaps >= 3 ? 1 : 0;
+  const pool = resolveTapReactionLines(tier, activePack.tapReactions, DEFAULT_TAP_REACTIONS);
+  const line = pool.length ? pool[Math.floor(Math.random() * pool.length)] : "";
+  if (line) {
+    reactiveLine = line;
+    reactiveUntil = now + 2000;
+    render();
+  }
+}
+
 document.addEventListener("mousedown", async (e) => {
   if (e.button !== 0) return;
   // Bubble controls (fold, carousel dots, dismiss, Warp-focus rows) keep their clicks.
   if ((e.target as HTMLElement).closest("button, a, input, .car-dot, .focusable, [data-nodrag]")) return;
   if (!inHitRect(e)) return;
+  pressPos = { x: e.clientX, y: e.clientY };
   emit("popover-close", null);
   await invoke("drag_pet");
+});
+document.addEventListener("click", (e) => {
+  if (e.button !== 0 || !pressPos) return;
+  const dx = Math.abs(e.clientX - pressPos.x);
+  const dy = Math.abs(e.clientY - pressPos.y);
+  pressPos = null;
+  if (dx > 5 || dy > 5) return;
+  if ((e.target as HTMLElement).closest("button, a, input, .car-dot, .focusable, [data-nodrag]")) return;
+  if (!inHitRect(e)) return;
+  triggerPetTap();
 });
 // Right-click opens the pet's stats card (macOS PetStatsView); the tray icon
 // opens the quick popover.

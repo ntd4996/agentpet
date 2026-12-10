@@ -57,6 +57,27 @@ enum PetInstaller {
         let sheetData = try await PetdexAssets.data(spritesheetURL)
         try sheetData.write(to: dir.appendingPathComponent(meta.spritesheetPath))
 
+        // Optional bundled alert sounds declared in pet.json: best-effort download
+        // strictly inside the pack directory, capped at PetPackExtras.maxSoundFileBytes.
+        let baseURL = petJsonURL.deletingLastPathComponent()
+        let resolvedDir = dir.resolvingSymlinksInPath().standardizedFileURL
+        let dirPrefix = resolvedDir.path.hasSuffix("/") ? resolvedDir.path : resolvedDir.path + "/"
+        for relPath in PetPackExtras.declaredSoundRelativePaths(from: petJsonData) {
+            let remoteURL = baseURL.appendingPathComponent(relPath)
+            guard let audioData = try? await PetdexAssets.data(remoteURL),
+                  !audioData.isEmpty,
+                  audioData.count <= PetPackExtras.maxSoundFileBytes else {
+                continue
+            }
+            let dest = resolvedDir.appendingPathComponent(relPath).standardizedFileURL
+            guard dest.path.hasPrefix(dirPrefix) else { continue }
+            try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let resolvedParent = dest.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            let parentPrefix = resolvedParent.path.hasSuffix("/") ? resolvedParent.path : resolvedParent.path + "/"
+            guard resolvedParent.path == resolvedDir.path || parentPrefix.hasPrefix(dirPrefix) else { continue }
+            try? audioData.write(to: dest)
+        }
+
         if report { reportInstall(slug: slug) }
         return meta.id ?? slug
     }

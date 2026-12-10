@@ -324,11 +324,11 @@ final class AppDaemon: ObservableObject {
         case .waiting:
             NotificationManager.shared.notify(
                 title: "\(project) needs input", body: session.message ?? "Waiting for you")
-            SoundSettings.shared.play(.waiting)
+            SoundSettings.shared.play(.waiting, petID: careTarget(forProject: session.project))
         case .done:
             NotificationManager.shared.notify(
                 title: "\(project) finished", body: "Agent completed its turn")
-            SoundSettings.shared.play(.done)
+            SoundSettings.shared.play(.done, petID: careTarget(forProject: session.project))
             PetCareController.shared.recordMeal(petID: careTarget(forProject: session.project))
             ProjectUsageStore.shared.recordSession(
                 project: session.project,

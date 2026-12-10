@@ -41,16 +41,14 @@ final class ChatSettings: ObservableObject {
         }
     }
 
-    /// Lines for a mood, honouring the chosen source. Falls back to the system
-    /// set when a custom mood is left empty so the bubble is never blank.
-    func lines(for mood: PetMood) -> [String] {
-        switch source {
-        case .system:
-            return defaults(mood)
-        case .custom:
-            let lines = (custom[mood.rawValue] ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            return lines.isEmpty ? defaults(mood) : lines
-        }
+    /// Lines for a mood, honouring precedence: user custom -> pet pack -> built-in default.
+    func lines(for mood: PetMood, packMessages: [String]? = nil) -> [String] {
+        let userCustom: [String]? = source == .custom ? custom[mood.rawValue] : nil
+        return PetPackExtras.resolveLines(
+            userCustom: userCustom,
+            packLines: packMessages,
+            builtIn: defaults(mood)
+        )
     }
 
     /// One message per line, for binding to a multiline text field.

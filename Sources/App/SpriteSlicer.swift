@@ -1,4 +1,5 @@
 import AppKit
+import AgentPetCore
 
 /// A pet pack backed by a spritesheet (pet.json + image), e.g. the Codex/petdex
 /// pet format. Sliced at load time into clips (one per sheet row); each clip is
@@ -9,6 +10,7 @@ struct ImagePetPack: Identifiable {
     let description: String?
     let clips: [[NSImage]]
     let directory: URL
+    let extras: PetPackExtras
 
     var clipCount: Int { clips.count }
 
@@ -53,8 +55,10 @@ enum SpriteSlicer {
             row.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
         }
         guard !clips.isEmpty else { return nil }
+        let extras = PetPackExtras.load(from: data, packDirectory: directory)
         return ImagePetPack(id: manifest.id, displayName: manifest.displayName,
-                            description: manifest.description, clips: clips, directory: directory)
+                            description: manifest.description, clips: clips,
+                            directory: directory, extras: extras)
     }
 
     /// Slices a spritesheet into clips (one per sheet row) using alpha gutter
