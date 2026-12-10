@@ -12,7 +12,12 @@ final class PetController: ObservableObject {
     @Published private(set) var chatLine: String = ""
 
     @Published var selectedPetID: String? {
-        didSet { UserDefaults.standard.set(selectedPetID, forKey: Self.petKey) }
+        didSet {
+            UserDefaults.standard.set(selectedPetID, forKey: Self.petKey)
+            if selectedPetID != oldValue {
+                refreshChat(reroll: true)
+            }
+        }
     }
     @Published var showChat: Bool {
         didSet {
@@ -298,22 +303,29 @@ final class PetController: ObservableObject {
 
     // MARK: - Chat line (reusable per-mood line picker)
 
+    private func packMessages(for mood: PetMood, petID: String?) -> [String]? {
+        let targetID = petID ?? selectedPetID
+        return targetID.flatMap { ImagePetStore.shared.pack(id: $0)?.extras.messages(for: mood.rawValue) }
+    }
+
     /// The idle "doing nothing" chatter, care-coloured (hunger / budget anxiety).
     /// Shared by the aggregate `refreshChat` and per-project home windows.
     private func idleLine(petID: String? = nil) -> String {
+        let packLines = packMessages(for: .idle, petID: petID)
         let pool = BubbleSettings.shared.multiAgentBubbleEnabled
-            ? BubbleMessages.shared.lines(for: nil, mood: .idle)
-            : ChatSettings.shared.lines(for: .idle)
+            ? BubbleMessages.shared.lines(for: nil, mood: .idle, packMessages: packLines)
+            : ChatSettings.shared.lines(for: .idle, packMessages: packLines)
         let hunger = PetCare.hunger(state: PetCareController.shared.state(for: petID), now: Date())
         return CareChat.idlePool(base: pool, hunger: hunger).randomElement() ?? IdleBoost.line()
     }
 
     /// A fresh chat line for a non-idle mood, honouring the bubble source.
     /// Reused for both the aggregate pet and per-project split windows.
-    private func chatLine(forMood mood: PetMood) -> String {
+    private func chatLine(forMood mood: PetMood, petID: String? = nil) -> String {
+        let packLines = packMessages(for: mood, petID: petID)
         let pool = BubbleSettings.shared.multiAgentBubbleEnabled
-            ? BubbleMessages.shared.lines(for: nil, mood: mood)
-            : ChatSettings.shared.lines(for: mood)
+            ? BubbleMessages.shared.lines(for: nil, mood: mood, packMessages: packLines)
+            : ChatSettings.shared.lines(for: mood, packMessages: packLines)
         return pool.randomElement() ?? ""
     }
 
@@ -331,9 +343,9 @@ final class PetController: ObservableObject {
                 let names = ProjectNameStore.shared.names
                 return sessions.map { "• \(TickerFormatter.line(for: $0, projectNames: names))" }.joined(separator: "\n")
             }
-            return chatLine(forMood: mood)
+            return chatLine(forMood: mood, petID: petID)
         case .done, .celebrate, .levelup:
-            return chatLine(forMood: mood)
+            return chatLine(forMood: mood, petID: petID)
         }
     }
 
@@ -446,7 +458,7 @@ final class PetController: ObservableObject {
         for spec in specs {
             let prev = lastMoodByKey[spec.key]
             if spec.mood == .done && prev != nil && prev != .done {
-                let line = chatLine(forMood: .celebrate)
+                let line = chatLine(forMood: .celebrate, petID: spec.petID)
                 celebratingKeys[spec.key] = CelebrateFlash(line: line, mood: .celebrate)
                 let key = spec.key
                 Timer.scheduledTimer(withTimeInterval: Self.celebrateDuration, repeats: false) { _ in

@@ -79,7 +79,14 @@ final class PetWindowModel: ObservableObject {
         lastPetTime = now
 
         let tier = consecutivePets >= 6 ? 2 : consecutivePets >= 3 ? 1 : 0
-        petReactionLine = Self.petReactions[tier].randomElement() ?? "Hehe~"
+        let targetPetID = petID ?? PetController.shared.selectedPetID
+        let packTiers = targetPetID.flatMap { ImagePetStore.shared.pack(id: $0)?.extras.tapReactions }
+        let pool = PetPackExtras.resolveTapReactionLines(
+            tier: tier,
+            packTiers: packTiers,
+            builtInTiers: Self.petReactions
+        )
+        petReactionLine = pool.randomElement() ?? "Hehe~"
         petTapCount += 1
 
         isPetted = true

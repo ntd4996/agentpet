@@ -242,7 +242,7 @@ function stripEllipsis(text: string): { text: string; hasEllipsis: boolean } {
 
 // ---- Message resolution (port of AgentRow.messageText) ----------------------
 
-function messageFor(s: Session): string {
+function messageFor(s: Session, packMessages?: Record<string, string[]>): string {
   const mood = s.state === "working" || s.state === "registered" ? "working"
     : s.state === "waiting" ? "waiting"
     : s.state === "done" ? "done" : "idle";
@@ -252,9 +252,11 @@ function messageFor(s: Session): string {
       if (custom) return custom;
     }
     if (s.live.trim()) return s.live.trim();
+    const packLine = bubbleLine(s.agent, "working", s.session, packMessages);
+    if (packLine) return packLine;
     return stateMessage(s.state) ?? cap(s.state);
   }
-  const line = bubbleLine(s.agent, mood, s.session);
+  const line = bubbleLine(s.agent, mood, s.session, packMessages);
   if (line) return line;
   return stateMessage(s.state) ?? cap(s.state);
 }
@@ -281,11 +283,13 @@ export class BubbleRenderer {
   private carouselIds = "";
   private compactExpanded = false;
   private structureSig = "";
+  private packMessages?: Record<string, string[]>;
 
   constructor(private root: HTMLElement) {}
 
   /// Renders the bubble for the given (already pruned) sessions.
-  render(sessions: Session[]) {
+  render(sessions: Session[], packMessages?: Record<string, string[]>) {
+    this.packMessages = packMessages;
     const cfg = readBubbleConfig();
     const groups = groupSessions(sessions, cfg);
     if (!groups.length) {
@@ -605,7 +609,7 @@ export class BubbleRenderer {
     const project = el.querySelector<HTMLElement>(".rproject");
     if (project) project.textContent = s.project ? projectLabel(s.project) : s.session;
 
-    row.anim.set(messageFor(s), s.state !== "done");
+    row.anim.set(messageFor(s, this.packMessages), s.state !== "done");
 
     const state = el.querySelector<HTMLElement>(".rstate");
     if (state) state.textContent = t(cap(s.state));

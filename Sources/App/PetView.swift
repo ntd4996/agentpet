@@ -108,7 +108,7 @@ struct FloatingPetView: View {
                 // would leave an empty (off-centre, contentless) bubble.
                 if bubbleSettings.multiAgentBubbleEnabled
                     && !AgentBubble.visible(model.sessions, settings: bubbleSettings).isEmpty {
-                    alignedToPet(AgentBubble(sessions: model.sessions, petChat: true))
+                    alignedToPet(AgentBubble(sessions: model.sessions, petChat: true, petID: model.petID))
                 } else if !model.chatLine.isEmpty {
                     alignedToPet(ChatBubble(text: model.chatLine,
                                             projectName: pet.splitPet ? model.projectName : nil,
@@ -251,6 +251,7 @@ struct AgentBubble: View {
     let sessions: [AgentSession]
     var tailEdge: Edge = .bottom
     var petChat = false
+    var petID: String? = nil
     @ObservedObject private var settings = BubbleSettings.shared
     @Environment(\.bubbleTailOffset) private var tailOffset
 
@@ -394,15 +395,16 @@ struct AgentBubble: View {
         switch settings.displayMode {
         case .list:
             ForEach(groupedSessions) { group in
-                AgentRow(session: group.session, count: group.count, chatStyle: isPetChat)
+                AgentRow(session: group.session, count: group.count, chatStyle: isPetChat, petID: petID)
             }
         case .carousel:
-            BubbleCarousel(groups: groupedSessions, chatStyle: isPetChat)
+            BubbleCarousel(groups: groupedSessions, chatStyle: isPetChat, petID: petID)
         case .compact:
             BubbleCompactLayout(
                 groups: groupedSessions,
                 totalCount: totalSessionCount,
                 chatStyle: isPetChat,
+                petID: petID,
                 textColor: textColor
             )
         }
@@ -422,6 +424,7 @@ struct AgentBubble: View {
 private struct BubbleCarousel: View {
     let groups: [GroupedSession]
     var chatStyle: Bool = false
+    var petID: String? = nil
     @ObservedObject private var settings = BubbleSettings.shared
     @Environment(\.petOnScreen) private var onScreen
     @State private var index = 0
@@ -446,7 +449,7 @@ private struct BubbleCarousel: View {
         VStack(alignment: .leading, spacing: chatStyle ? 4 : 5) {
             Group {
                 if let group = groups[safe: shownIndex] {
-                    AgentRow(session: group.session, count: group.count, chatStyle: chatStyle)
+                    AgentRow(session: group.session, count: group.count, chatStyle: chatStyle, petID: petID)
                         .id(group.id)
                         .transition(.opacity)
                 }
@@ -623,6 +626,7 @@ private struct BubbleCompactLayout: View {
     let groups: [GroupedSession]
     let totalCount: Int
     var chatStyle: Bool = false
+    var petID: String? = nil
     let textColor: (Double) -> Color
     @ObservedObject private var settings = BubbleSettings.shared
     @State private var expanded = false
@@ -636,7 +640,7 @@ private struct BubbleCompactLayout: View {
                 .foregroundStyle(textColor(0.45))
 
             ForEach(visibleGroups) { group in
-                AgentRow(session: group.session, count: group.count, chatStyle: chatStyle)
+                AgentRow(session: group.session, count: group.count, chatStyle: chatStyle, petID: petID)
             }
 
             if hiddenCount > 0 {
@@ -868,6 +872,7 @@ private struct AgentRow: View {
     let session: AgentSession
     var count: Int = 1
     var chatStyle: Bool = false
+    var petID: String? = nil
     @ObservedObject private var settings = BubbleSettings.shared
     @ObservedObject private var bubbleMsgs = BubbleMessages.shared
     @ObservedObject private var projectNames = ProjectNameStore.shared
@@ -1036,8 +1041,11 @@ private struct AgentRow: View {
 
     private var messageText: String {
         let mood = moodFor(session.state)
-        // Working shows the live activity from the hook ("Editing X…"); a custom
-        // working line, if set, still overrides it.
+        let targetPetID = petID ?? PetController.shared.selectedPetID
+        let packLines = targetPetID.flatMap { ImagePetStore.shared.pack(id: $0)?.extras.messages(for: mood.rawValue) }
+        // Working shows the live activity from the hook ("Editing X…"); a user custom
+        // working line still overrides it, and pet pack working lines serve as fallback
+        // when no live activity is present.
         if mood == .working {
             if bubbleMsgs.source == .custom {
                 let custom = bubbleMsgs.line(for: session.agentKind, mood: .working, seed: session.id)
@@ -1045,13 +1053,13 @@ private struct AgentRow: View {
             }
             let m = session.message?.trimmingCharacters(in: .whitespaces) ?? ""
             if !m.isEmpty { return m }
+            let packLine = bubbleMsgs.line(for: session.agentKind, mood: .working, seed: session.id, packMessages: packLines)
+            if !packLine.isEmpty { return packLine }
             return ActivityFormatter.stateMessage(for: session.state)
                 ?? session.state.rawValue.capitalized
         }
-        // done / waiting / idle: always use the bubble message (custom when set,
-        // otherwise the localized built-in default). The hook's own message is
-        // unlocalized (a separate process), so we never fall back to it here.
-        let line = bubbleMsgs.line(for: session.agentKind, mood: mood, seed: session.id)
+        // done / waiting / idle: user custom -> pet pack -> built-in default.
+        let line = bubbleMsgs.line(for: session.agentKind, mood: mood, seed: session.id, packMessages: packLines)
         if !line.isEmpty { return line }
         return ActivityFormatter.stateMessage(for: session.state)
             ?? session.state.rawValue.capitalized
