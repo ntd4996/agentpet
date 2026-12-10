@@ -34,7 +34,7 @@ public enum HookInstaller {
         NSHomeDirectory() + "/.claude/settings.json"
     }
 
-    static func isOurs(_ command: String) -> Bool {
+    public static func isOurs(_ command: String) -> Bool {
         // Match the executable and subcommand, not words in a foreign command.
         command.range(of: #"^\s*(?:"(?:[^"\n]*/)?agentpet"|'(?:[^'\n]*/)?agentpet'|(?:[^\s"']*/)?agentpet)\s+hook(?:\s|$)"#,
                       options: .regularExpression) != nil

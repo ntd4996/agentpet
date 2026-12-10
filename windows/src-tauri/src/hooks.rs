@@ -101,6 +101,10 @@ fn config_path(kind: &str) -> Option<PathBuf> {
 
 fn hook_command() -> String {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "agentpet".into());
+    // Cargo's test harness has a hashed basename, unlike the installed executable.
+    #[cfg(test)]
+    let exe = PathBuf::from(exe).with_file_name(if cfg!(windows) { "agentpet.exe" } else { "agentpet" })
+        .to_string_lossy().into_owned();
     format!("\"{}\" hook --agent", exe)
 }
 fn full_command(kind: &str) -> String { format!("{} {}", hook_command(), kind) }
@@ -114,8 +118,33 @@ fn migration_needed(marker: &std::path::Path) -> bool {
 }
 
 fn is_ours(cmd: &str) -> bool {
-    let l = cmd.to_lowercase();
-    l.contains("agentpet") && l.contains("hook")
+    let cmd = cmd.trim_start();
+    let (executable, args) = if let Some(quote @ ('"' | '\'')) = cmd.chars().next() {
+        let rest = &cmd[1..];
+        let Some(end) = rest.find(quote) else { return false };
+        let executable = &rest[..end];
+        if executable.contains(['\n', '\r']) { return false; }
+        (executable, &rest[end + 1..])
+    } else {
+        let Some(end) = cmd.find(char::is_whitespace) else { return false };
+        let executable = &cmd[..end];
+        if executable.contains(['"', '\'']) { return false; }
+        (executable, &cmd[end..])
+    };
+    let basename = executable.rsplit(['/', '\\']).next().unwrap_or("");
+    if !basename.eq_ignore_ascii_case("agentpet") && !basename.eq_ignore_ascii_case("agentpet.exe") {
+        return false;
+    }
+    // A quoted executable still needs a separator before the subcommand.
+    if !args.starts_with(char::is_whitespace) { return false; }
+    let args = args.trim_start();
+    let end = args.find(char::is_whitespace).unwrap_or(args.len());
+    args[..end].eq_ignore_ascii_case("hook")
+}
+
+fn plugin_is_ours(source: &str) -> bool {
+    source.strip_prefix('\u{feff}').unwrap_or(source)
+        .starts_with("// AgentPet integration (auto-generated, safe to delete to uninstall).")
 }
 
 fn read_json(path: &std::path::Path) -> std::io::Result<Value> {
@@ -206,7 +235,7 @@ pub fn is_installed(kind: &str) -> bool {
 fn is_installed_at(kind: &str, home: &std::path::Path) -> bool {
     let (Some(path), Some(s)) = (config_path_for(kind, home), spec(kind)) else { return false };
     if s.style == Style::OpencodePlugin || s.style == Style::PiExtension {
-        return std::fs::read_to_string(&path).map(|c| is_ours(&c)).unwrap_or(false);
+        return std::fs::read_to_string(&path).map(|c| plugin_is_ours(&c)).unwrap_or(false);
     }
     let Ok(v) = read_json(&path) else { return false };
     let Some(map) = v.get(container_key(s.style)).and_then(|h| h.as_object()) else { return false };
@@ -645,6 +674,88 @@ fn wsl_default_home() -> Option<(String, String)> {
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn command_ownership_matches_only_executable_and_hook_subcommand() {
+        for command in [
+            "agentpet hook", "agentpet.exe hook --agent claude", "  \tAGENTPET.EXE HOOK\t--agent pi",
+            "/opt/agentpet hook", "./agentpet hook\n", "'agentpet' hook", "\"agentpet.exe\" hook",
+            "\"/path with spaces/agentpet\" hook --agent claude", "'/path with spaces/agentpet' hook",
+            r"C:\AgentPet\agentpet.exe hook", r"C:/AgentPet/agentpet.exe hook",
+            r#"  "C:\Program Files\AgentPet\AgentPet.EXE" hook"#,
+            r"'C:\Program Files\AgentPet\agentpet.exe' hook", "/tmp/工作/agentpet hook",
+        ] {
+            assert!(is_ours(command), "expected owned: {command:?}");
+        }
+        for command in [
+            "", "hook", "agentpet", "agentpet.exe", "echo agentpet hook", "my-agentpet hook",
+            "agentpet-helper hook", "agentpet.exe.bak hook", "agentpet hooks", "agentpet hooker",
+            "agentpet hook; echo other", "agentpet hook--agent pi", "agentpet-hook hook",
+            "sh -c \"agentpet hook\"", "\"agentpet\"hook", "'agentpet'hook", "\"/x/agentpet hook",
+            "\"/x\n/agentpet\" hook", "'/x\n/agentpet' hook", "\"/x\r/agentpet\" hook",
+            "'/x\r/agentpet' hook", "/x/\"agentpet\" hook", "/x/'agentpet' hook",
+            r"C:\my-agentpet.exe hook", r"'C:\agentpet-helper.exe' hook",
+        ] {
+            assert!(!is_ours(command), "expected foreign: {command:?}");
+        }
+    }
+
+    #[test]
+    fn misleading_foreign_command_survives_install_uninstall_and_is_not_installed() {
+        let home = migration_tests::temp_home();
+        for kind in home_migration_kinds() {
+            let s = spec(kind).unwrap();
+            if matches!(s.style, Style::OpencodePlugin | Style::PiExtension) { continue; }
+            let path = config_path_for(kind, &home).unwrap();
+            for event in s.events {
+                let foreign = make_entry(s.style, event, "echo agentpet hook");
+                let key = container_key(s.style);
+                let mut fixture = json!({"unrelated": true, key: {(*event): [foreign]}});
+                if s.style == Style::CursorFlat { fixture["version"] = json!(1); }
+                if s.style == Style::KiroFlat { fixture["name"] = json!("default"); }
+                write_json(&path, &fixture).unwrap();
+                assert!(!is_installed_at(kind, &home), "{kind}/{event}: foreign command looks installed");
+                install_at(kind, &home, &path).unwrap();
+                install_at(kind, &home, &path).unwrap();
+                let installed = read_json(&path).unwrap();
+                let entries = installed[key][event].as_array().unwrap();
+                assert_eq!(entries.len(), 2, "{kind}/{event}: reinstall duplicated hook");
+                assert_eq!(entries[0], foreign, "{kind}/{event}: install lost foreign command");
+                assert!(is_installed_at(kind, &home), "{kind}/{event}: real hook not detected");
+                uninstall_at(kind, &path).unwrap();
+                assert_eq!(read_json(&path).unwrap(), fixture, "{kind}/{event}: uninstall lost foreign command");
+                assert!(!is_installed_at(kind, &home), "{kind}/{event}: foreign command remains installed");
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn plugin_detection_uses_generated_header_for_opencode_and_pi() {
+        let home = migration_tests::temp_home();
+        for kind in ["opencode", "pi"] {
+            let path = config_path_for(kind, &home).unwrap();
+            assert!(!is_installed_at(kind, &home));
+            install_at(kind, &home, &path).unwrap();
+            let generated = std::fs::read_to_string(&path).unwrap();
+            assert!(is_installed_at(kind, &home), "{kind}: generated plugin not detected");
+            std::fs::write(&path, format!("\u{feff}{generated}")).unwrap();
+            assert!(is_installed_at(kind, &home), "{kind}: BOM-prefixed plugin not detected");
+            for source in [
+                "// agentpet hook is mentioned, but this is foreign\nexport const foreign = true\n",
+                "echo agentpet hook", "agentpet hook", "// AgentPet integration (not generated).",
+                "// foreign header\n// AgentPet integration (auto-generated, safe to delete to uninstall).",
+            ] {
+                std::fs::write(&path, source).unwrap();
+                assert!(!is_installed_at(kind, &home), "{kind}: foreign plugin looks installed: {source:?}");
+            }
+            std::fs::write(&path, generated).unwrap();
+            uninstall_at(kind, &path).unwrap();
+            assert!(!path.exists());
+            assert!(!is_installed_at(kind, &home));
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     fn check_foreign_entries(install: bool) {
         let home = migration_tests::temp_home();
