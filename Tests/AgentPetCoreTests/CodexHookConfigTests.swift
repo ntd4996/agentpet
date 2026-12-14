@@ -228,4 +228,164 @@ final class CodexHookConfigTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), source)
         XCTAssertEqual(try String(contentsOf: hooks, encoding: .utf8), "not json")
     }
+
+    func testExpectedHookHashMatchesCodexVectors() {
+        let cmd = "\"/Applications/AgentPet.app/Contents/MacOS/agentpet\" hook --agent codex"
+        let entry: [String: Any] = ["type": "command", "command": cmd]
+        let group: [String: Any] = ["hooks": [entry]]
+
+        // Verified against real Codex CLI (~/.codex/config.toml) trusted_hash outputs:
+        // default 600s timeout for SessionStart, 1s default for SessionEnd & Interrupt.
+        XCTAssertEqual(
+            CodexHookConfig.expectedHookHash(event: "SessionStart", group: group, entry: entry),
+            "sha256:9d40e9e322cf5001a44c44ed3736396c82eb1789f738866bb41dc5dfc199aed1"
+        )
+        XCTAssertEqual(
+            CodexHookConfig.expectedHookHash(event: "SessionEnd", group: group, entry: entry),
+            "sha256:bd97c5078bfa26113b94ca7d3ad10f0f031e33943f6693e700bd18045eede7c7"
+        )
+        XCTAssertEqual(
+            CodexHookConfig.expectedHookHash(event: "Interrupt", group: group, entry: entry),
+            "sha256:4351c51215d5793ad76182e3fa7e1f8ab4ef6bada49fede28fcfa3b55ad980dd"
+        )
+    }
+
+    func testTrustedDetectionReturnsFalseWithoutHooksState() {
+        let hooks: [String: Any] = [
+            "hooks": [
+                "SessionStart": [["hooks": [["type": "command", "command": "\"/Applications/AgentPet.app/Contents/MacOS/agentpet\" hook --agent codex"]]]]
+            ]
+        ]
+        XCTAssertFalse(CodexHookConfig.areAgentPetHooksTrusted(
+            hooksJSON: hooks,
+            configTOML: "[features]\nhooks = true\n",
+            hooksPath: "/Users/test/.codex/hooks.json"
+        ))
+    }
+
+    func testTrustedDetectionMatchesCoexistingHookIndices() throws {
+        let hooksPath = "/Users/test/.codex/hooks.json"
+        let cmd = "\"/Applications/AgentPet.app/Contents/MacOS/agentpet\" hook --agent codex"
+        let agentPetEntry: [String: Any] = ["type": "command", "command": cmd]
+        let agentPetGroup: [String: Any] = ["hooks": [agentPetEntry]]
+        let hooks: [String: Any] = [
+            "hooks": [
+                "SessionStart": [
+                    ["hooks": [["type": "command", "command": "other-tool hook"]]],
+                    agentPetGroup,
+                ],
+                "UserPromptSubmit": [agentPetGroup],
+            ]
+        ]
+        let sessionStartHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(event: "SessionStart", group: agentPetGroup, entry: agentPetEntry))
+        let promptHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(event: "UserPromptSubmit", group: agentPetGroup, entry: agentPetEntry))
+
+        let onlyOtherTrusted = """
+        [hooks.state."\(hooksPath):session_start:0:0"]
+        trusted_hash = "sha256:aaa"
+        """
+        XCTAssertFalse(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: hooks, configTOML: onlyOtherTrusted, hooksPath: hooksPath))
+
+        let allAgentPetTrusted = """
+        [hooks.state."\(hooksPath):session_start:0:0"]
+        trusted_hash = "sha256:aaa"
+
+        [hooks.state."\(hooksPath):session_start:1:0"]
+        trusted_hash = "\(sessionStartHash)"
+
+        [hooks.state."\(hooksPath):user_prompt_submit:0:0"]
+        trusted_hash = "\(promptHash)"
+        """
+        XCTAssertTrue(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: hooks, configTOML: allAgentPetTrusted, hooksPath: hooksPath))
+    }
+
+    func testTrustedDetectionRejectsStaleHashAfterCommandRewrite() throws {
+        let hooksPath = "/Users/test/.codex/hooks.json"
+        let oldEntry: [String: Any] = ["type": "command", "command": "\"/Old/AgentPet.app/Contents/MacOS/agentpet\" hook --agent codex"]
+        let oldGroup: [String: Any] = ["hooks": [oldEntry]]
+        let oldHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(event: "SessionStart", group: oldGroup, entry: oldEntry))
+
+        // App moved and stale-path repair rewrote the command, while config.toml still has the old hash.
+        let movedHooks: [String: Any] = [
+            "hooks": [
+                "SessionStart": [["hooks": [["type": "command", "command": "\"/Applications/AgentPet.app/Contents/MacOS/agentpet\" hook --agent codex"]]]]
+            ]
+        ]
+        let staleConfig = """
+        [hooks.state."\(hooksPath):session_start:0:0"]
+        trusted_hash = "\(oldHash)"
+        """
+        XCTAssertFalse(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: movedHooks, configTOML: staleConfig, hooksPath: hooksPath))
+    }
+
+    func testTrustedDetectionIgnoresForeignCommandMentioningAgentPet() throws {
+        let hooksPath = "/Users/test/.codex/hooks.json"
+        let cmd = "\"/Applications/AgentPet.app/Contents/MacOS/agentpet\" hook --agent codex"
+        let ourEntry: [String: Any] = ["type": "command", "command": cmd]
+        let ourGroup: [String: Any] = ["hooks": [ourEntry]]
+        let ourHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(event: "SessionStart", group: ourGroup, entry: ourEntry))
+
+        // Untrusted foreign hook mentioning "agentpet hook" must not be treated as ours.
+        let hooks: [String: Any] = [
+            "hooks": [
+                "SessionStart": [
+                    ["hooks": [["type": "command", "command": "echo agentpet hook"]]],
+                    ourGroup,
+                ]
+            ]
+        ]
+        let config = """
+        [hooks.state."\(hooksPath):session_start:1:0"]
+        trusted_hash = "\(ourHash)"
+        """
+        XCTAssertTrue(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: hooks, configTOML: config, hooksPath: hooksPath))
+
+        // Foreign-only hooks file must not report AgentPet hooks as trusted.
+        let foreignOnly: [String: Any] = [
+            "hooks": [
+                "SessionStart": [["hooks": [["type": "command", "command": "echo agentpet hook"]]]]
+            ]
+        ]
+        let foreignHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(
+            event: "SessionStart",
+            group: ["hooks": [["type": "command", "command": "echo agentpet hook"]]],
+            entry: ["type": "command", "command": "echo agentpet hook"]
+        ))
+        let foreignConfig = """
+        [hooks.state."\(hooksPath):session_start:0:0"]
+        trusted_hash = "\(foreignHash)"
+        """
+        XCTAssertFalse(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: foreignOnly, configTOML: foreignConfig, hooksPath: hooksPath))
+    }
+
+    func testTrustedDetectionReturnsFalseWhenDisabledOrPartiallyTrusted() throws {
+        let hooksPath = "/Users/test/.codex/hooks.json"
+        let entry: [String: Any] = ["type": "command", "command": "agentpet hook --agent codex"]
+        let group: [String: Any] = ["hooks": [entry]]
+        let hooks: [String: Any] = [
+            "hooks": [
+                "SessionStart": [group],
+                "Stop": [group],
+            ]
+        ]
+        let startHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(event: "SessionStart", group: group, entry: entry))
+        let stopHash = try XCTUnwrap(CodexHookConfig.expectedHookHash(event: "Stop", group: group, entry: entry))
+
+        let partial = """
+        [hooks.state."\(hooksPath):session_start:0:0"]
+        trusted_hash = "\(startHash)"
+        [hooks.state."\(hooksPath):stop:0:0"] # trailing comment
+        trusted_hash = "" # empty hash does not count
+        """
+        XCTAssertFalse(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: hooks, configTOML: partial, hooksPath: hooksPath))
+
+        let disabled = """
+        [hooks.state."\(hooksPath):session_start:0:0"]
+        trusted_hash = "\(startHash)"
+        [hooks.state."\(hooksPath):stop:0:0"]
+        enabled = false
+        trusted_hash = "\(stopHash)"
+        """
+        XCTAssertFalse(CodexHookConfig.areAgentPetHooksTrusted(hooksJSON: hooks, configTOML: disabled, hooksPath: hooksPath))
+    }
 }

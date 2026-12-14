@@ -57,10 +57,18 @@ struct MenuContentView: View {
 
     private var subtitle: String {
         let total = agents.count
-        if total == 0 { return "No agents running" }
+        if total == 0 { return NSLocalizedString("No agents running", comment: "menu bar header idle subtitle") }
         let running = agents.filter { $0.state == .working }.count
-        let label = "\(total) agent\(total == 1 ? "" : "s")"
-        return running > 0 ? "\(label) · \(running) running" : label
+        if total == 1 {
+            if running > 0 {
+                return String(format: NSLocalizedString("1 agent · %d running", comment: "menu bar header single running subtitle"), running)
+            }
+            return NSLocalizedString("1 agent", comment: "menu bar header single subtitle")
+        }
+        if running > 0 {
+            return String(format: NSLocalizedString("%d agents · %d running", comment: "menu bar header running subtitle"), total, running)
+        }
+        return String(format: NSLocalizedString("%d agents", comment: "menu bar header total subtitle"), total)
     }
 
     // MARK: Companion (care stats)
@@ -164,8 +172,8 @@ struct MenuContentView: View {
         }
     }
 
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased())
+    private func sectionLabel(_ text: LocalizedStringKey) -> some View {
+        Text(text).textCase(.uppercase)
             .font(.system(size: 10, weight: .semibold)).tracking(1.4)
             .foregroundStyle(.white.opacity(0.35))
             .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
@@ -221,7 +229,7 @@ struct MenuContentView: View {
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    private func controlRow(icon: String, label: String, isOn: Binding<Bool>) -> some View {
+    private func controlRow(icon: String, label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon).foregroundStyle(.white.opacity(0.8)).frame(width: 16)
             Text(label).font(.system(size: 13)).foregroundStyle(.white)
@@ -277,7 +285,7 @@ struct MenuBarBubbleView: View {
 
 private struct FooterButton: View {
     let icon: String
-    let label: String
+    let label: LocalizedStringKey
     var badge: Bool = false
     let action: () -> Void
 
@@ -343,7 +351,7 @@ private struct AgentRow: View {
     /// The agent's context (waiting reason / running tool) when known, else its state.
     private var subtitle: String {
         if let message = session.message, !message.isEmpty { return message }
-        return session.state.rawValue.capitalized
+        return NSLocalizedString(session.state.rawValue.capitalized, comment: "agent state")
     }
 
     private var dotColor: Color {
