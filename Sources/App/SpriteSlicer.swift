@@ -1,4 +1,5 @@
 import AppKit
+import AgentPetCore
 
 /// A pet pack backed by a spritesheet (pet.json + image), e.g. the Codex/petdex
 /// pet format. Sliced at load time into clips (one per sheet row); each clip is
@@ -44,8 +45,10 @@ enum SpriteSlicer {
               let manifest = try? JSONDecoder().decode(PetManifest.self, from: data)
         else { return nil }
 
-        let sheetURL = directory.appendingPathComponent(manifest.spritesheetPath)
-        guard let nsImage = NSImage(contentsOf: sheetURL) else { return nil }
+        // Same check as install: a pack may only read its own sheet, never a
+        // file elsewhere on disk that could then be synced as the pet's thumb.
+        guard let sheetURL = PetPackPaths.resolveFile(manifest.spritesheetPath, in: directory),
+              let nsImage = NSImage(contentsOf: sheetURL) else { return nil }
         var rect = CGRect(origin: .zero, size: nsImage.size)
         guard let cg = nsImage.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
 

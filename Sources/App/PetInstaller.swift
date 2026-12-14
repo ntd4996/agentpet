@@ -2,6 +2,7 @@ import Foundation
 import AgentPetCore
 
 enum PetdexError: Error { case badStatus(Int) }
+enum PetInstallError: Error { case unsafePath }
 
 /// Petdex's asset CDN added hotlink protection: requests without a Referer from
 /// its own site get 403, which broke all pet downloads. We're a documented
@@ -46,16 +47,24 @@ enum PetInstaller {
     @discardableResult
     static func download(slug: String, petJsonURL: URL, spritesheetURL: URL, report: Bool = true) async throws -> String {
         let fm = FileManager.default
+        // The slug and spritesheetPath come from the remote gallery: refuse
+        // anything that would write outside ~/.agentpet/pets/<slug>/.
+        guard PetPackPaths.isSafeSlug(slug) else { throw PetInstallError.unsafePath }
         let dir = URL(fileURLWithPath: AgentPetPaths.baseDir)
             .appendingPathComponent("pets").appendingPathComponent(slug)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let petJsonData = try await PetdexAssets.data(petJsonURL)
         let meta = try JSONDecoder().decode(PackMeta.self, from: petJsonData)
-        try petJsonData.write(to: dir.appendingPathComponent("pet.json"))
+
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let manifestURL = PetPackPaths.resolveFile("pet.json", in: dir),
+              let sheetURL = PetPackPaths.resolveFile(meta.spritesheetPath, in: dir) else {
+            throw PetInstallError.unsafePath
+        }
+        try petJsonData.write(to: manifestURL, options: .atomic)
 
         let sheetData = try await PetdexAssets.data(spritesheetURL)
-        try sheetData.write(to: dir.appendingPathComponent(meta.spritesheetPath))
+        try sheetData.write(to: sheetURL, options: .atomic)
 
         if report { reportInstall(slug: slug) }
         return meta.id ?? slug
