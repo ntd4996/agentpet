@@ -43,11 +43,23 @@ final class CareSyncController: ObservableObject {
     /// Opens the site's sign-in flow; it ends with an `agentpet://link` bounce
     /// handled by the app delegate, which calls `adopt`.
     func beginLink() {
-        NSWorkspace.shared.open(Self.base.appendingPathComponent("link-app"))
+        let state = LinkStateStore().issue()
+        var components = URLComponents(url: Self.base.appendingPathComponent("link-app"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "state", value: state.value)]
+        guard let url = components?.url else { return }
+        NSWorkspace.shared.open(url)
     }
 
-    /// Stores the device token delivered by the `agentpet://link` URL.
-    func adopt(token: String, login: String) {
+    /// Handles an `agentpet://link` URL. The token is adopted only when the
+    /// link carries the state this app issued in `beginLink` and it has not
+    /// expired; anything else (a link opened by another page or app) is ignored.
+    func handleLink(token: String, login: String, state: String?) {
+        guard !token.isEmpty, LinkStateStore().consume(state) else { return }
+        adopt(token: token, login: login)
+    }
+
+    /// Stores the device token delivered by a verified `agentpet://link` URL.
+    private func adopt(token: String, login: String) {
         UserDefaults.standard.set(token, forKey: Self.tokenKey)
         if login.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.loginKey)
@@ -78,7 +90,7 @@ final class CareSyncController: ObservableObject {
 
     // MARK: - Sync
 
-    /// Debounced push — call freely after every feeding.
+    /// Debounced push: call freely after every feeding.
     func scheduleSync(after seconds: TimeInterval = 30) {
         guard linked else { return }
         debounce?.invalidate()
@@ -88,7 +100,7 @@ final class CareSyncController: ObservableObject {
     }
 
     /// First idle frame as a PNG data URL, so the web profile can show the
-    /// actual sprite — including local custom pets the site has never seen.
+    /// actual sprite, including local custom pets the site has never seen.
     /// Rendered at a generous size with nearest-neighbour scaling so the pixel
     /// art stays crisp when the web shrinks it.
     private static func thumbDataURL(for petID: String) -> String? {

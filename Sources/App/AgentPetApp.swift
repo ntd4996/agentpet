@@ -62,16 +62,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowController.shared.showOnFirstLaunch()
     }
 
-    /// Handles `agentpet://link?token=…&login=…` — the tail of the web's
-    /// GitHub sign-in, which links this app to the user's profile with no
-    /// manual code entry.
+    /// Handles `agentpet://link?token=…&login=…&state=…`, the tail of the
+    /// web's GitHub sign-in, which links this app to the user's profile with no
+    /// manual code entry. Only a link carrying the state from this app's own
+    /// "Sign in" click is adopted.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "agentpet" && url.host == "link" {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let token = items.first(where: { $0.name == "token" })?.value ?? ""
             let login = items.first(where: { $0.name == "login" })?.value ?? ""
+            let state = items.first(where: { $0.name == "state" })?.value
             guard !token.isEmpty else { continue }
-            CareSyncController.shared.adopt(token: token, login: login)
+            CareSyncController.shared.handleLink(token: token, login: login, state: state)
         }
     }
 }

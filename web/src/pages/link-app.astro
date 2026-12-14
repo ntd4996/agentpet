@@ -15,10 +15,16 @@ const v = (n: string): string => {
 // The tail of the app's "Sign in with GitHub": after the OAuth round-trip the
 // session cookie is set, we mint a device token here and bounce it straight
 // into the app via the agentpet:// scheme. No code to copy.
+// The app sends a one-time `state` and only adopts a link that echoes it, so a
+// page that opens agentpet://link on its own can't switch the app's account.
+// Older apps send no state and get the link without one.
+const rawState = Astro.url.searchParams.get("state") || "";
+const linkState = /^[a-f0-9]{64}$/.test(rawState) ? rawState : "";
 const cookie = Astro.cookies.get(SESSION_COOKIE)?.value || "";
 const user = cookie ? await verifySession(cookie, v("SESSION_SECRET")) : null;
 if (!user) {
-  return Astro.redirect("/api/auth/login?returnTo=/link-app");
+  const back = linkState ? `/link-app?state=${linkState}` : "/link-app";
+  return Astro.redirect(`/api/auth/login?returnTo=${encodeURIComponent(back)}`);
 }
 
 const db = getDB();
@@ -35,7 +41,8 @@ if (db) {
   const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   await db.prepare("INSERT INTO care_devices (token, user_id, created_at) VALUES (?,?,?)")
     .bind(token, user.id, Date.now()).run();
-  appUrl = `agentpet://link?token=${token}&login=${encodeURIComponent(user.login)}`;
+  appUrl = `agentpet://link?token=${token}&login=${encodeURIComponent(user.login)}`
+    + (linkState ? `&state=${linkState}` : "");
 
   // A short pairing code for platforms without the agentpet:// deep link
   // (Windows): the app exchanges it at /api/care/pair for its own token.
