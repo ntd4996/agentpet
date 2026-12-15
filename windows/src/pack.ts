@@ -229,6 +229,22 @@ export function resolveSoundData(
   return null;
 }
 
+/// Plays a clip and calls `fallback` when the webview rejects it. `play()` reports a
+/// corrupt or unsupported clip (e.g. AIFF in WebView2) asynchronously, so a plain
+/// try/catch would leave the alert silent.
+export function playClip(
+  data: string,
+  fallback: () => void,
+  createAudio: (src: string) => { play(): Promise<void> | void } = (src) => new Audio(src),
+) {
+  try {
+    const p = createAudio(data).play();
+    if (p && typeof p.catch === "function") p.catch(() => fallback());
+  } catch {
+    fallback();
+  }
+}
+
 // ---- Runtime Loader + In-Memory Cache (never written to localStorage) -------
 
 const packCache = new Map<string, PetPackExtras>();

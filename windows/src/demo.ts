@@ -9,7 +9,7 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { Pet } from "./pet";
 import { BubbleRenderer } from "./bubble";
 import { bubbleLines, PET_CHAT } from "./activity";
-import { getCachedPackExtras, loadPackExtras, resolveSoundData, type PetPackExtras, EMPTY_PACK_EXTRAS } from "./pack";
+import { getCachedPackExtras, loadPackExtras, playClip, resolveSoundData, type PetPackExtras, EMPTY_PACK_EXTRAS } from "./pack";
 import { getLibrary, loadCatalog, savedSlug, selectedPetUrl } from "./catalog";
 import { agentIconUrl, uiIcon } from "./icons";
 import { agentLabel, aggregateMood, type Session } from "./state";
@@ -96,7 +96,11 @@ export function initDemo() {
     const jsonUrl = slug ? getLibrary().find((p) => p.slug === slug)?.petJsonUrl : undefined;
     const pack = slug ? (getCachedPackExtras(slug) ?? await loadPackExtras(slug, jsonUrl)) : demoPack;
     const data = resolveSoundData(localStorage.getItem(`ap_sound_${ev}_data`), pack.sounds[ev]);
-    if (data) { try { void new Audio(data).play(); return; } catch {} }
+    if (data) playClip(data, () => playDefaultSound(ev));
+    else playDefaultSound(ev);
+  }
+
+  function playDefaultSound(ev: "done" | "waiting") {
     if (navigator.userAgent.includes("Windows")) { invoke("play_sound", { event: ev }).catch(() => {}); return; }
     try {
       const ctx = new AudioContext();

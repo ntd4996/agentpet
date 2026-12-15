@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -28,23 +29,13 @@ pub struct PetPackPayload {
     pub sounds: PetPackSoundsPayload,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawPetManifest {
-    #[serde(default)]
-    messages: Option<HashMap<String, Vec<String>>>,
-    #[serde(default)]
-    tap_reactions: Option<Vec<Vec<String>>>,
-    #[serde(default)]
-    sounds: Option<RawSounds>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawSounds {
-    #[serde(default)]
-    done: Option<String>,
-    #[serde(default)]
-    waiting: Option<String>,
+/// The string items of a JSON array; anything else is skipped, so one wrongly
+/// typed optional field doesn't drop the rest of the pack (same as `pack.ts`).
+fn string_items(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default()
 }
 
 pub fn sanitize_plain_text(raw: &str) -> Option<String> {
@@ -237,33 +228,35 @@ fn encode_base64(input: &[u8]) -> String {
 pub fn load_pack_from_dir(pack_dir: &Path) -> Option<PetPackPayload> {
     let manifest_path = pack_dir.join("pet.json");
     let raw_bytes = read_regular_file_capped(&manifest_path, MAX_MANIFEST_BYTES)?;
-    let raw: RawPetManifest = serde_json::from_slice(&raw_bytes).ok()?;
+    let manifest: Value = serde_json::from_slice(&raw_bytes).ok()?;
+    let raw = manifest.as_object()?;
 
     let mut messages = HashMap::new();
-    if let Some(raw_msgs) = raw.messages {
+    if let Some(raw_msgs) = raw.get("messages").and_then(Value::as_object) {
         for (k, lines) in raw_msgs {
             if SUPPORTED_MESSAGE_KEYS.contains(&k.as_str()) {
-                let clean = sanitize_lines(&lines);
+                let clean = sanitize_lines(&string_items(lines));
                 if !clean.is_empty() {
-                    messages.insert(k, clean);
+                    messages.insert(k.clone(), clean);
                 }
             }
         }
     }
 
     let mut tap_reactions = Vec::new();
-    if let Some(raw_tiers) = raw.tap_reactions {
-        for tier in raw_tiers.into_iter().take(MAX_TAP_TIERS) {
-            let clean = sanitize_lines(&tier);
+    if let Some(raw_tiers) = raw.get("tapReactions").and_then(Value::as_array) {
+        for tier in raw_tiers.iter().take(MAX_TAP_TIERS) {
+            let clean = sanitize_lines(&string_items(tier));
             if !clean.is_empty() {
                 tap_reactions.push(clean);
             }
         }
     }
 
+    let sound = |event: &str| raw.get("sounds").and_then(|s| s.get(event)).and_then(Value::as_str);
     let sounds = PetPackSoundsPayload {
-        done: read_sound_data_url(pack_dir, raw.sounds.as_ref().and_then(|s| s.done.as_deref())),
-        waiting: read_sound_data_url(pack_dir, raw.sounds.as_ref().and_then(|s| s.waiting.as_deref())),
+        done: read_sound_data_url(pack_dir, sound("done")),
+        waiting: read_sound_data_url(pack_dir, sound("waiting")),
     };
 
     Some(PetPackPayload {
@@ -306,6 +299,23 @@ mod tests {
         let pack = load_pack_from_dir(&dir).unwrap();
         assert!(pack.messages.is_empty());
         assert!(pack.tap_reactions.is_empty());
+        assert_eq!(pack.sounds, PetPackSoundsPayload::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrongly_typed_field_keeps_the_rest_of_the_pack() {
+        let dir = temp_dir("wrong-type");
+        let manifest = serde_json::json!({
+            "messages": { "done": "not a list", "idle": ["ok", 5] },
+            "tapReactions": ["not a tier", ["tap"]],
+            "sounds": 3
+        });
+        std::fs::write(dir.join("pet.json"), manifest.to_string()).unwrap();
+        let pack = load_pack_from_dir(&dir).unwrap();
+        assert_eq!(pack.messages.len(), 1);
+        assert_eq!(pack.messages["idle"], vec!["ok".to_string()]);
+        assert_eq!(pack.tap_reactions, vec![vec!["tap".to_string()]]);
         assert_eq!(pack.sounds, PetPackSoundsPayload::default());
         let _ = std::fs::remove_dir_all(&dir);
     }

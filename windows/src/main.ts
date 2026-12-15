@@ -13,6 +13,7 @@ import {
   getCachedPackExtras,
   isTapWithinThreshold,
   loadPackExtras,
+  playClip,
   resolveSoundData,
   resolveTapReactionLines,
   type PetPackExtras,
@@ -129,15 +130,35 @@ function petJsonUrlForSlug(slug: string | null): string | undefined {
   return getLibrary().find((p) => p.slug === slug)?.petJsonUrl;
 }
 
-async function refreshActivePack(slug: string | null, explicitPetJsonUrl?: string) {
+const PACK_RETRY_MIN_MS = 30_000;
+const PACK_RETRY_MAX_MS = 600_000;
+let packRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function refreshActivePack(slug: string | null, explicitPetJsonUrl?: string, retryMs = PACK_RETRY_MIN_MS) {
+  clearTimeout(packRetryTimer);
   if (!slug) { activePack = EMPTY_PACK_EXTRAS; return; }
-  const extras = await loadPackExtras(slug, explicitPetJsonUrl ?? petJsonUrlForSlug(slug));
-  if (myPetSlug() === slug) {
+  const jsonUrl = explicitPetJsonUrl ?? petJsonUrlForSlug(slug);
+  const extras = await loadPackExtras(slug, jsonUrl);
+  if (myPetSlug() !== slug) return;
+  if (extras !== activePack) {
     activePack = extras;
     moodLine = "";
     render();
   }
+  // A failed download is not cached. Keep trying (with backoff), otherwise a pet
+  // loaded while offline would miss its lines and tap reactions until a restart.
+  if (jsonUrl && !getCachedPackExtras(slug)) {
+    clearTimeout(packRetryTimer);
+    packRetryTimer = setTimeout(
+      () => void refreshActivePack(slug, explicitPetJsonUrl, Math.min(retryMs * 2, PACK_RETRY_MAX_MS)),
+      retryMs,
+    );
+  }
 }
+window.addEventListener("online", () => {
+  const slug = myPetSlug();
+  if (slug && !getCachedPackExtras(slug)) void refreshActivePack(slug);
+});
 
 function playBuiltinSound(event: "done" | "waiting") {
   if (IS_WINDOWS) { invoke("play_sound", { event }).catch(() => {}); return; }
@@ -177,22 +198,15 @@ function chime(event: "done" | "waiting", projectPath?: string) {
       pack = cached;
     } else {
       pack = EMPTY_PACK_EXTRAS;
-      void loadPackExtras(targetSlug, petJsonUrlForSlug(targetSlug));
+      if (targetSlug === myPetSlug()) void refreshActivePack(targetSlug);
+      else void loadPackExtras(targetSlug, petJsonUrlForSlug(targetSlug));
     }
   }
 
   // Precedence: user uploaded sound -> pet pack sound -> built-in system sound.
   const data = resolveSoundData(localStorage.getItem(`ap_sound_${event}_data`), pack.sounds[event]);
-  if (data) {
-    try {
-      const p = new Audio(data).play();
-      if (p && typeof p.catch === "function") {
-        p.catch(() => playBuiltinSound(event));
-      }
-      return;
-    } catch {}
-  }
-  playBuiltinSound(event);
+  if (data) playClip(data, () => playBuiltinSound(event));
+  else playBuiltinSound(event);
 }
 
 // --- pick + load a pet sprite -------------------------------------------------
@@ -572,11 +586,13 @@ document.addEventListener("mousedown", (e) => {
   }
 });
 document.addEventListener("mousemove", (e) => {
-  if (!pressPos || pressPos.dragStarted) return;
+  if (!pressPos) return;
   if ((e.buttons & 1) === 0) { pressPos = null; return; }
   if (!isTapWithinThreshold(pressPos, { x: e.screenX, y: e.screenY })) {
+    // Once it moved past the threshold it is a drag, even if it ends back at the start.
+    const { dragStarted } = pressPos;
     pressPos = null;
-    void invoke("drag_pet");
+    if (!dragStarted) void invoke("drag_pet");
   }
 });
 document.addEventListener("click", (e) => {

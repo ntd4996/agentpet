@@ -4,7 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { exit, relaunch } from "@tauri-apps/plugin-process";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { loadCatalog, savedSlug, saveSlug, getLibrary, addToLibrary, removeFromLibrary, rememberPetUrl, selectedPetUrl, petDisplayName, renamePet, type Pet, type LibPet } from "./catalog";
-import { getCachedPackExtras, loadPackExtras, resolveSoundData } from "./pack";
+import { getCachedPackExtras, loadPackExtras, playClip, resolveSoundData } from "./pack";
 import { t, getLang, setLang, type Lang } from "./i18n";
 import { agentIconUrl, uiIcon } from "./icons";
 import { LAYOUT_PRESETS, readBubbleConfig, type TokenItem, type BubbleToken } from "./bubble";
@@ -1165,9 +1165,11 @@ async function playSound(ev: "done" | "waiting") {
   const jsonUrl = slug ? getLibrary().find((p) => p.slug === slug)?.petJsonUrl : undefined;
   const pack = slug ? (getCachedPackExtras(slug) ?? await loadPackExtras(slug, jsonUrl)) : null;
   const data = resolveSoundData(localStorage.getItem(`ap_sound_${ev}_data`), pack?.sounds[ev]);
-  if (data) {
-    try { void new Audio(data).play(); return; } catch {}
-  }
+  if (data) playClip(data, () => playDefaultSound(ev));
+  else playDefaultSound(ev);
+}
+
+function playDefaultSound(ev: "done" | "waiting") {
   // Same default as the pet window: the native Windows system sound.
   if (navigator.userAgent.includes("Windows")) { invoke("play_sound", { event: ev }).catch(() => {}); return; }
   try {

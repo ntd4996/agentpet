@@ -11,6 +11,7 @@ import {
   isTapWithinThreshold,
   loadPackExtras,
   parsePetPackManifest,
+  playClip,
   resolveLines,
   resolveSafeRemoteSoundUrl,
   resolveSoundData,
@@ -210,6 +211,19 @@ test("network failures are not cached and clearPackCache(slug) drops one entry",
   clearPackCache("flaky-cat");
   assert.equal(getCachedPackExtras("flaky-cat"), null);
   assert.ok(getCachedPackExtras("other-cat"));
+});
+
+test("playClip falls back once when a clip is rejected or throws, and stays quiet when it plays", async () => {
+  let fallbacks = 0;
+  const fallback = () => { fallbacks++; };
+  playClip("data:audio/wav;base64,", fallback, () => ({ play: async () => {} }));
+  await Promise.resolve();
+  assert.equal(fallbacks, 0);
+  playClip("data:audio/aiff;base64,", fallback, () => ({ play: () => Promise.reject(new Error("NotSupportedError")) }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(fallbacks, 1);
+  playClip("data:audio/wav;base64,", fallback, () => { throw new Error("no audio"); });
+  assert.equal(fallbacks, 2);
 });
 
 test("isTapWithinThreshold distinguishes taps from window drags in screen coords", () => {
