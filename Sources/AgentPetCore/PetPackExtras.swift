@@ -63,29 +63,31 @@ public struct PetPackExtras: Equatable, Sendable {
 
     // MARK: - Manifest Decoding
 
-    private struct RawManifestExtras: Decodable {
-        let messages: [String: [String]]?
-        let tapReactions: [[String]]?
-        let sounds: RawSounds?
+    /// The manifest as untyped JSON, so each optional field is read on its own
+    /// and one wrongly typed field doesn't drop the rest of the pack (same as
+    /// the Windows/Linux loaders).
+    private static func manifestObject(from data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
 
-        struct RawSounds: Decodable {
-            let done: String?
-            let waiting: String?
-        }
+    /// The string items of a JSON array; anything else is skipped.
+    private static func stringItems(_ value: Any?) -> [String] {
+        guard let items = value as? [Any] else { return [] }
+        return items.compactMap { $0 as? String }
     }
 
     /// Parses optional `messages`, `tapReactions`, and `sounds` fields from a
     /// `pet.json` payload. Invalid or missing fields are ignored so a malformed
     /// optional field never prevents the pet spritesheet from loading.
     public static func load(from manifestData: Data, packDirectory: URL) -> PetPackExtras {
-        guard let raw = try? JSONDecoder().decode(RawManifestExtras.self, from: manifestData) else {
+        guard let raw = manifestObject(from: manifestData) else {
             return .empty
         }
 
         var cleanMessages: [String: [String]] = [:]
-        if let rawMsgs = raw.messages {
+        if let rawMsgs = raw["messages"] as? [String: Any] {
             for (key, lines) in rawMsgs where supportedMessageKeys.contains(key) {
-                let sanitized = sanitizeLines(lines)
+                let sanitized = sanitizeLines(stringItems(lines))
                 if !sanitized.isEmpty {
                     cleanMessages[key] = sanitized
                 }
@@ -93,18 +95,19 @@ public struct PetPackExtras: Equatable, Sendable {
         }
 
         var cleanTiers: [[String]] = []
-        if let rawTiers = raw.tapReactions {
+        if let rawTiers = raw["tapReactions"] as? [Any] {
             for tier in rawTiers.prefix(maxTapReactionTiers) {
-                let sanitized = sanitizeLines(tier)
+                let sanitized = sanitizeLines(stringItems(tier))
                 if !sanitized.isEmpty {
                     cleanTiers.append(sanitized)
                 }
             }
         }
 
+        let rawSounds = raw["sounds"] as? [String: Any]
         let sounds = PetPackSounds(
-            done: resolvePackSoundPath(raw.sounds?.done, in: packDirectory),
-            waiting: resolvePackSoundPath(raw.sounds?.waiting, in: packDirectory)
+            done: resolvePackSoundPath(rawSounds?["done"] as? String, in: packDirectory),
+            waiting: resolvePackSoundPath(rawSounds?["waiting"] as? String, in: packDirectory)
         )
 
         return PetPackExtras(messages: cleanMessages, tapReactions: cleanTiers, sounds: sounds)
@@ -114,12 +117,12 @@ public struct PetPackExtras: Equatable, Sendable {
     /// installers before files are written to disk). Only paths passing
     /// `isSafeRelativeSoundPath` are returned.
     public static func declaredSoundRelativePaths(from manifestData: Data) -> [String] {
-        guard let raw = try? JSONDecoder().decode(RawManifestExtras.self, from: manifestData),
-              let sounds = raw.sounds else {
+        guard let raw = manifestObject(from: manifestData),
+              let sounds = raw["sounds"] as? [String: Any] else {
             return []
         }
         var result: [String] = []
-        for candidate in [sounds.done, sounds.waiting].compactMap({ $0 }) {
+        for candidate in ["done", "waiting"].compactMap({ sounds[$0] as? String }) {
             let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
             if isSafeRelativeSoundPath(trimmed), !result.contains(trimmed) {
                 result.append(trimmed)

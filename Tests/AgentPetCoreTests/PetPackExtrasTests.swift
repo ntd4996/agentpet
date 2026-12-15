@@ -18,6 +18,28 @@ final class PetPackExtrasTests: XCTestCase {
         XCTAssertEqual(extras, .empty)
     }
 
+    func testWronglyTypedFieldKeepsTheRestOfThePack() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("audio-bytes".utf8).write(to: dir.appendingPathComponent("waiting.wav"))
+
+        let json = #"""
+        {"messages":{"done":"not a list","idle":["ok",5]},
+         "tapReactions":["not a tier",["tap"]],
+         "sounds":{"done":3,"waiting":"waiting.wav"}}
+        """#
+        let extras = PetPackExtras.load(from: Data(json.utf8), packDirectory: dir)
+        XCTAssertEqual(extras.messages, ["idle": ["ok"]])
+        XCTAssertEqual(extras.tapReactions, [["tap"]])
+        XCTAssertNil(extras.sounds.done)
+        XCTAssertNotNil(extras.sounds.waiting)
+        XCTAssertEqual(PetPackExtras.declaredSoundRelativePaths(from: Data(json.utf8)), ["waiting.wav"])
+
+        let wrongSounds = Data(#"{"messages":{"idle":["ok"]},"sounds":3}"#.utf8)
+        XCTAssertEqual(PetPackExtras.load(from: wrongSounds, packDirectory: dir).messages, ["idle": ["ok"]])
+        XCTAssertEqual(PetPackExtras.declaredSoundRelativePaths(from: wrongSounds), [])
+    }
+
     func testPlainTextSanitizationAndCaps() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
