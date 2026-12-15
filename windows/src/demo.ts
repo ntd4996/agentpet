@@ -9,7 +9,8 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { Pet } from "./pet";
 import { BubbleRenderer } from "./bubble";
 import { bubbleLines, PET_CHAT } from "./activity";
-import { loadCatalog, savedSlug, selectedPetUrl } from "./catalog";
+import { getCachedPackExtras, loadPackExtras, resolveSoundData, type PetPackExtras, EMPTY_PACK_EXTRAS } from "./pack";
+import { getLibrary, loadCatalog, savedSlug, selectedPetUrl } from "./catalog";
 import { agentIconUrl, uiIcon } from "./icons";
 import { agentLabel, aggregateMood, type Session } from "./state";
 import { t } from "./i18n";
@@ -82,8 +83,19 @@ export function initDemo() {
   const active = () => sessions.filter((s) => s.state === "working" || s.state === "waiting");
   const mood = () => (celebrating ? "celebrate" : aggregateMood(sessions));
 
-  function playSound(ev: "done" | "waiting") {
-    const data = localStorage.getItem(`ap_sound_${ev}_data`);
+  let demoPack: PetPackExtras = EMPTY_PACK_EXTRAS;
+  async function syncDemoPack() {
+    const slug = savedSlug();
+    const jsonUrl = slug ? getLibrary().find((p) => p.slug === slug)?.petJsonUrl : undefined;
+    demoPack = await loadPackExtras(slug, jsonUrl);
+    paint();
+  }
+
+  async function playSound(ev: "done" | "waiting") {
+    const slug = savedSlug();
+    const jsonUrl = slug ? getLibrary().find((p) => p.slug === slug)?.petJsonUrl : undefined;
+    const pack = slug ? (getCachedPackExtras(slug) ?? await loadPackExtras(slug, jsonUrl)) : demoPack;
+    const data = resolveSoundData(localStorage.getItem(`ap_sound_${ev}_data`), pack.sounds[ev]);
     if (data) { try { void new Audio(data).play(); return; } catch {} }
     if (navigator.userAgent.includes("Windows")) { invoke("play_sound", { event: ev }).catch(() => {}); return; }
     try {
@@ -97,7 +109,7 @@ export function initDemo() {
 
   /// Deterministic preview line for idle/done/celebrate (first of the pool).
   function previewLine(m: string): string {
-    const pool = bubbleLines(null, m);
+    const pool = bubbleLines(null, m, demoPack.messages);
     if (pool.length) return pool[0];
     return PET_CHAT[m]?.[0] ?? "";
   }
@@ -166,7 +178,7 @@ export function initDemo() {
     // Stage bubble: rows while agents are active, else the mood line.
     const multi = localStorage.getItem("ap_multi") !== "0";
     if (multi && active().length) {
-      bubble?.render(active());
+      bubble?.render(active(), demoPack.messages);
     } else {
       const line = m === "idle" && localStorage.getItem("ap_idle") === "0" ? "" : previewLine(m);
       if (line) bubble?.renderLine(line);
@@ -273,6 +285,7 @@ export function initDemo() {
         }
         buildAddColumn();
       }
+      void syncDemoPack();
       paint();
       tick = window.setInterval(paint, 700);
     } else if (tick) {

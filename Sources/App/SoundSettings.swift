@@ -41,14 +41,23 @@ final class SoundSettings: ObservableObject {
     }
 
     /// Plays the configured sound for an event, if enabled.
-    func play(_ event: Event) {
+    /// Precedence: user uploaded sound -> active/target pet pack sound -> built-in system sound.
+    func play(_ event: Event, petID: String? = nil) {
         guard isEnabled(event) else { return }
+        let targetPetID = PetController.shared.resolvedPetID(for: petID)
+        let packSoundPath = targetPetID.flatMap {
+            ImagePetStore.shared.pack(id: $0)?.extras.sounds.path(for: event.rawValue)
+        }
+        let defaultName = event == .waiting ? Self.defaultWaiting : Self.defaultDone
         let sound: NSSound?
-        let path = customPath(event)
-        if !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-            sound = NSSound(contentsOfFile: path, byReference: true)
+        if let resolved = PetPackExtras.resolveSoundPath(
+            userCustomPath: customPath(event),
+            packSoundPath: packSoundPath
+        ) {
+            sound = NSSound(contentsOfFile: resolved, byReference: true)
+                ?? NSSound(named: defaultName)
         } else {
-            sound = NSSound(named: event == .waiting ? Self.defaultWaiting : Self.defaultDone)
+            sound = NSSound(named: defaultName)
         }
         sound?.stop()
         sound?.play()

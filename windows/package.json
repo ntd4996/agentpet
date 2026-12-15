@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test scripts/backup.test.mjs scripts/pack.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

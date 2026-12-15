@@ -1,3 +1,5 @@
+import { resolveLines } from "./pack";
+
 // Whimsical activity vocabulary , a 1:1 port of the macOS app's
 // ClaudeActivityFormatter (5 themes, per-tool phrase pools, file-type hints,
 // rotating pick per key). Phrases are intentionally English, like macOS.
@@ -198,24 +200,34 @@ export function defaultLines(mood: string): string[] {
   }
 }
 
-/// Effective custom/system lines for (agent kind, mood) , port of
-/// BubbleMessages.lines. Keys: ap_msg_src, ap_msg_<agent|all>_<mood>.
-export function bubbleLines(kind: string | null, mood: string): string[] {
-  if ((localStorage.getItem("ap_msg_src") || "system") === "system") return defaultLines(mood);
-  const read = (key: string): string[] | null => {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const lines = raw.split("\n").map((s) => s.trim()).filter(Boolean);
-    return lines.length ? lines : null;
-  };
-  if (kind) { const v = read(`ap_msg_${kind}_${mood}`); if (v) return v; }
-  const all = read(`ap_msg_all_${mood}`);
-  return all ?? defaultLines(mood);
+/// Effective custom/pack/system lines for (agent kind, mood), port of
+/// BubbleMessages.lines. Precedence: user custom -> pet pack -> built-in default.
+export function bubbleLines(
+  kind: string | null,
+  mood: string,
+  packMessages?: Record<string, string[]>,
+): string[] {
+  let userCustom: string[] | null = null;
+  if ((localStorage.getItem("ap_msg_src") || "system") === "custom") {
+    const read = (key: string): string[] | null => {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const lines = raw.split("\n").map((s) => s.trim()).filter(Boolean);
+      return lines.length ? lines : null;
+    };
+    userCustom = (kind ? read(`ap_msg_${kind}_${mood}`) : null) ?? read(`ap_msg_all_${mood}`);
+  }
+  return resolveLines(userCustom, packMessages?.[mood], defaultLines(mood));
 }
 
 /// A stable line seeded by session id (djb2), like the macOS app.
-export function bubbleLine(kind: string | null, mood: string, seed: string): string {
-  const pool = bubbleLines(kind, mood);
+export function bubbleLine(
+  kind: string | null,
+  mood: string,
+  seed: string,
+  packMessages?: Record<string, string[]>,
+): string {
+  const pool = bubbleLines(kind, mood, packMessages);
   if (!pool.length) return "";
   let h = 5381;
   for (const c of seed) h = (Math.imul(h, 33) + c.charCodeAt(0)) | 0;

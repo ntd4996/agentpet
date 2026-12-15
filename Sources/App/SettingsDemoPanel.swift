@@ -42,9 +42,10 @@ struct SettingsDemoPanel: View {
     private var previewLine: String {
         guard pet.showChat else { return "" }
         if mood == .idle && !pet.showIdleMessage { return "" }
+        let packLines = pack?.extras.messages(for: mood.rawValue)
         let pool = bubble.multiAgentBubbleEnabled
-            ? BubbleMessages.shared.lines(for: nil, mood: mood)
-            : ChatSettings.shared.lines(for: mood)
+            ? BubbleMessages.shared.lines(for: nil, mood: mood, packMessages: packLines)
+            : ChatSettings.shared.lines(for: mood, packMessages: packLines)
         return pool.first ?? ""
     }
 
@@ -126,7 +127,7 @@ struct SettingsDemoPanel: View {
             VStack(spacing: 6) {
                 if pet.showChat {
                     if bubble.multiAgentBubbleEnabled && !activeSessions.isEmpty {
-                        AgentBubble(sessions: activeSessions)
+                        AgentBubble(sessions: activeSessions, petID: pack?.id)
                             .environment(\.animationsEnabled, pet.animationsEnabled)
                             .transition(.scale(scale: 0.7).combined(with: .opacity))
                     } else if !previewLine.isEmpty {

@@ -62,17 +62,24 @@ final class BubbleMessages: ObservableObject {
 
     /// Effective lines for an agent's state. `kind == nil` means the aggregate
     /// (the pet's overall done/celebrate line), which uses the "All agents" set.
-    func lines(for kind: AgentKind?, mood: PetMood) -> [String] {
-        if source == .system { return Self.defaultLines(mood) }
-        if let kind, let v = nonEmpty(custom[kind.rawValue]?[mood.rawValue]) { return v }
-        if let v = nonEmpty(custom[Self.allKey]?[mood.rawValue]) { return v }
-        return Self.defaultLines(mood)
+    /// Precedence: user custom (when `.custom`) -> pet pack `messages` -> built-in default.
+    func lines(for kind: AgentKind?, mood: PetMood, packMessages: [String]? = nil) -> [String] {
+        let userCustom: [String]? = {
+            guard source == .custom else { return nil }
+            if let kind, let v = nonEmpty(custom[kind.rawValue]?[mood.rawValue]) { return v }
+            return nonEmpty(custom[Self.allKey]?[mood.rawValue])
+        }()
+        return PetPackExtras.resolveLines(
+            userCustom: userCustom,
+            packLines: packMessages,
+            builtIn: Self.defaultLines(mood)
+        )
     }
 
     /// A stable line for a row, seeded by session id so multiple rows of the same
     /// kind don't all read identically and don't flicker on re-render.
-    func line(for kind: AgentKind?, mood: PetMood, seed: String) -> String {
-        let pool = lines(for: kind, mood: mood)
+    func line(for kind: AgentKind?, mood: PetMood, seed: String, packMessages: [String]? = nil) -> String {
+        let pool = lines(for: kind, mood: mood, packMessages: packMessages)
         guard !pool.isEmpty else { return "" }
         var h = 5381
         for c in seed.unicodeScalars { h = (h &* 33) &+ Int(c.value) }
