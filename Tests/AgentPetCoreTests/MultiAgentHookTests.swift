@@ -183,6 +183,8 @@ final class MultiAgentHookTests: XCTestCase {
         XCTAssertEqual(StateMapper.state(for: .cursor, eventName: "sessionStart"), .registered)
         XCTAssertEqual(StateMapper.state(for: .cursor, eventName: "beforeSubmitPrompt"), .working)
         XCTAssertEqual(StateMapper.state(for: .cursor, eventName: "stop"), .done)
+        XCTAssertNil(StateMapper.state(for: .cursor, eventName: "subagentStop"),
+                     "a subagent finishing mid-task must not change the main session's state")
     }
 
     func testWindsurfStateMapping() {
