@@ -30,6 +30,8 @@ final class StateMapperTests: XCTestCase {
         XCTAssertEqual(StateMapper.state(for: .codex, eventName: "PreToolUse"), .working)
         XCTAssertEqual(StateMapper.state(for: .codex, eventName: "PermissionRequest"), .waiting)
         XCTAssertEqual(StateMapper.state(for: .codex, eventName: "Stop"), .done)
+        XCTAssertNil(StateMapper.state(for: .codex, eventName: "SubagentStop"),
+                     "a subagent finishing mid-task must not change the main session's state")
     }
 
     func testGeminiMapping() {
@@ -42,9 +44,12 @@ final class StateMapperTests: XCTestCase {
         // Every event we register must either map to a state, end the session,
         // or be an intentionally-ignored event (documented here).
         let intentionallyIgnored: [AgentKind: Set<String>] = [
-            .claude: ["SubagentStop"]
+            .claude: ["SubagentStop"],
+            .codex: ["SubagentStop"],
+            .cursor: ["subagentStop"],
+            .droid: ["SubagentStop"],
         ]
-        for kind in [AgentKind.claude, .codex, .gemini] {
+        for kind in [AgentKind.claude, .codex, .gemini, .cursor, .droid] {
             let spec = AgentHooks.spec(for: kind)!
             let ignored = intentionallyIgnored[kind] ?? []
             for event in spec.events
@@ -80,6 +85,45 @@ final class SessionStoreTests: XCTestCase {
         }
         store.apply(codex("UserPromptSubmit"), now: t0)
         XCTAssertEqual(store.apply(codex("Interrupt"), now: t0)?.state, .idle)
+    }
+
+    func testCodexSubagentStopLeavesMainSessionUnchanged() {
+        let store = SessionStore()
+        func codex(_ name: String, session: String = "cx1") -> AgentEvent {
+            AgentEvent(sessionId: session, agentKind: .codex, eventName: name, project: "/proj", message: nil, timestamp: t0)
+        }
+        XCTAssertEqual(store.apply(codex("UserPromptSubmit"), now: t0)?.state, .working)
+        XCTAssertNil(store.apply(codex("SubagentStop"), now: t0.addingTimeInterval(1)))
+        XCTAssertEqual(store.session(id: "cx1")?.state, .working,
+                       "SubagentStop must not mark a working Codex session done")
+
+        XCTAssertEqual(store.apply(codex("PermissionRequest"), now: t0.addingTimeInterval(2))?.state, .waiting)
+        XCTAssertNil(store.apply(codex("SubagentStop"), now: t0.addingTimeInterval(3)))
+        XCTAssertEqual(store.session(id: "cx1")?.state, .waiting,
+                       "SubagentStop must not overwrite a waiting Codex session")
+
+        XCTAssertNil(store.apply(codex("SubagentStop", session: "cx-sub"), now: t0.addingTimeInterval(4)))
+        XCTAssertNil(store.session(id: "cx-sub"),
+                     "SubagentStop for an unseen session id must not create a ghost done row")
+
+        XCTAssertEqual(store.apply(codex("Stop"), now: t0.addingTimeInterval(5))?.state, .done)
+    }
+
+    func testCursorSubagentStopLeavesMainSessionUnchanged() {
+        let store = SessionStore()
+        func cursor(_ name: String, session: String = "cur1") -> AgentEvent {
+            AgentEvent(sessionId: session, agentKind: .cursor, eventName: name, project: "/proj", message: nil, timestamp: t0)
+        }
+        XCTAssertEqual(store.apply(cursor("beforeSubmitPrompt"), now: t0)?.state, .working)
+        XCTAssertNil(store.apply(cursor("subagentStop"), now: t0.addingTimeInterval(1)))
+        XCTAssertEqual(store.session(id: "cur1")?.state, .working,
+                       "subagentStop must not mark a working Cursor session done")
+
+        XCTAssertNil(store.apply(cursor("subagentStop", session: "cur-sub"), now: t0.addingTimeInterval(2)))
+        XCTAssertNil(store.session(id: "cur-sub"),
+                     "subagentStop for an unseen session id must not create a ghost done row")
+
+        XCTAssertEqual(store.apply(cursor("stop"), now: t0.addingTimeInterval(3))?.state, .done)
     }
 
     func testApplyCreatesSession() {

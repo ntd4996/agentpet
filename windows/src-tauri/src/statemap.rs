@@ -29,7 +29,10 @@ pub fn state(kind: &str, event: &str) -> Option<&'static str> {
             "SessionStart" => Some("registered"),
             "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "SubagentStart" => Some("working"),
             "PermissionRequest" => Some("waiting"),
-            "Stop" | "SubagentStop" => Some("done"),
+            "Stop" => Some("done"),
+            // SubagentStop fires when a subagent finishes mid-session, not when
+            // the main session is done; ignore it like Claude and Droid.
+            "SubagentStop" => None,
             // A user interrupt aborts the turn without a Stop, which would leave
             // the session "running" until the stale timeout (issue #95).
             "Interrupt" => Some("idle"),
@@ -55,7 +58,10 @@ pub fn state(kind: &str, event: &str) -> Option<&'static str> {
         "cursor" => match event {
             "sessionStart" => Some("registered"),
             "beforeSubmitPrompt" | "preToolUse" | "beforeShellExecution" => Some("working"),
-            "stop" | "subagentStop" | "sessionEnd" => Some("done"),
+            "stop" | "sessionEnd" => Some("done"),
+            // subagentStop fires when a subagent finishes mid-session, not when
+            // the main session is done; ignore it like Claude and Droid.
+            "subagentStop" => None,
             _ => None,
         },
         "copilot" => match event {
@@ -136,5 +142,18 @@ mod tests {
     fn codex_session_end_ends_the_session() {
         assert!(is_session_end("codex", "SessionEnd"));
         assert!(!is_session_end("codex", "Stop"));
+    }
+
+    #[test]
+    fn codex_subagent_stop_is_ignored() {
+        assert_eq!(state("codex", "SubagentStop"), None);
+        assert_eq!(state("codex", "Stop"), Some("done"));
+    }
+
+    #[test]
+    fn cursor_subagent_stop_is_ignored_and_stop_stays_done() {
+        assert_eq!(state("cursor", "subagentStop"), None);
+        assert_eq!(state("cursor", "stop"), Some("done"));
+        assert!(is_session_end("cursor", "sessionEnd"));
     }
 }

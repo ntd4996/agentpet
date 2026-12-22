@@ -42,7 +42,11 @@ public enum StateMapper {
             case "SessionStart": return .registered
             case "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart": return .working
             case "PermissionRequest": return .waiting
-            case "Stop", "SubagentStop": return .done
+            case "Stop": return .done
+            // SubagentStop fires when a subagent finishes mid-session — not when
+            // the main session is done. Ignoring it (nil = "no state change")
+            // avoids false done alerts and a done→working flicker.
+            case "SubagentStop": return nil
             // A user interrupt aborts the turn without a Stop, which would leave
             // the session "running" until the stale timeout (issue #95).
             case "Interrupt": return .idle
@@ -60,7 +64,11 @@ public enum StateMapper {
             switch eventName {
             case "sessionStart": return .registered
             case "beforeSubmitPrompt", "preToolUse", "beforeShellExecution": return .working
-            case "stop", "subagentStop", "sessionEnd": return .done
+            case "stop", "sessionEnd": return .done
+            // subagentStop fires when a subagent finishes mid-session — not when
+            // the main session is done. Ignoring it (nil = "no state change")
+            // avoids false done alerts and a done→working flicker.
+            case "subagentStop": return nil
             default: return nil
             }
         case .windsurf:
