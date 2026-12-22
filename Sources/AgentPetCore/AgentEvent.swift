@@ -17,15 +17,17 @@ public struct AgentEvent: Codable, Sendable, Equatable {
     public var transcriptPath: String?
     /// Subagent identifier from a `SubagentStop` event (e.g. `"agent-abc123"`).
     public var subagentId: String?
-    /// Non-nil marks this event as a gated `PreToolUse` request: the daemon
-    /// is holding the hook's connection open until the user approves/denies.
+    /// Non-nil marks this event as a `PermissionRequest` the pet may answer:
+    /// the daemon holds the hook's connection open until the user decides.
     public var approvalRequestId: String?
     /// Name of the tool awaiting approval (e.g. `"Bash"`). Set alongside
     /// `approvalRequestId`.
     public var toolName: String?
-    /// Human-readable summary of the pending tool call (e.g. the shell
-    /// command), truncated for display. Set alongside `approvalRequestId`.
-    public var toolSummary: String?
+    /// The pending tool call in full (e.g. the shell command). Set alongside
+    /// `approvalRequestId`; empty when `toolQuestions` is used instead.
+    public var toolDetail: String?
+    /// Questions the agent is asking, for `AskUserQuestion`.
+    public var toolQuestions: [PermissionQuestion]?
     /// `TERM_PROGRAM` of the terminal the agent runs in (e.g. `"iTerm.app"`,
     /// `"Apple_Terminal"`, `"WarpTerminal"`). Used to focus that terminal when
     /// the user clicks the session's bubble row. `nil` outside a terminal.
@@ -53,7 +55,8 @@ public struct AgentEvent: Codable, Sendable, Equatable {
         subagentId: String? = nil,
         approvalRequestId: String? = nil,
         toolName: String? = nil,
-        toolSummary: String? = nil,
+        toolDetail: String? = nil,
+        toolQuestions: [PermissionQuestion]? = nil,
         terminalProgram: String? = nil,
         terminalTTY: String? = nil,
         terminalFocusURL: String? = nil,
@@ -70,7 +73,8 @@ public struct AgentEvent: Codable, Sendable, Equatable {
         self.subagentId = subagentId
         self.approvalRequestId = approvalRequestId
         self.toolName = toolName
-        self.toolSummary = toolSummary
+        self.toolDetail = toolDetail
+        self.toolQuestions = toolQuestions
         self.terminalProgram = terminalProgram
         self.terminalTTY = terminalTTY
         self.terminalFocusURL = terminalFocusURL

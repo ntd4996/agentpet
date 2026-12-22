@@ -8,13 +8,13 @@ final class AgentEventTests: XCTestCase {
         let event = AgentEvent(sessionId: "s1", agentKind: .claude, eventName: "Stop", timestamp: now)
         XCTAssertNil(event.approvalRequestId)
         XCTAssertNil(event.toolName)
-        XCTAssertNil(event.toolSummary)
+        XCTAssertNil(event.toolDetail)
     }
 
     func testCodableRoundTripPreservesApprovalFields() throws {
         let event = AgentEvent(
             sessionId: "s1", agentKind: .claude, eventName: "PreToolUse",
-            approvalRequestId: "req-1", toolName: "Bash", toolSummary: "npm test",
+            approvalRequestId: "req-1", toolName: "Bash", toolDetail: "npm test",
             timestamp: now
         )
         let data = try EventCoding.encoder.encode(event)
@@ -22,7 +22,7 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(decoded, event)
         XCTAssertEqual(decoded.approvalRequestId, "req-1")
         XCTAssertEqual(decoded.toolName, "Bash")
-        XCTAssertEqual(decoded.toolSummary, "npm test")
+        XCTAssertEqual(decoded.toolDetail, "npm test")
     }
 
     func testCodableRoundTripWithNilApprovalFields() throws {
@@ -32,6 +32,6 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(decoded, event)
         XCTAssertNil(decoded.approvalRequestId)
         XCTAssertNil(decoded.toolName)
-        XCTAssertNil(decoded.toolSummary)
+        XCTAssertNil(decoded.toolDetail)
     }
 }

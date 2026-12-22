@@ -35,34 +35,34 @@ public enum EventSender {
     }
 
     /// Sends an approval-gated event and blocks for the daemon's decision,
-    /// falling back to `.ask` on connect/write/timeout/decode failure.
+    /// falling back to `.undecided` on connect/write/timeout/decode failure.
     public static func sendAndAwaitReply(
         _ event: AgentEvent, socketPath: String, timeout: TimeInterval = ApprovalTimeouts.client
-    ) -> ApprovalDecision {
+    ) -> ApprovalReply {
         guard let line = try? encodeLine(event), let fd = connectedSocket(path: socketPath) else {
-            return .ask
+            return ApprovalReply(.undecided)
         }
         defer { close(fd) }
         // Set the read timeout BEFORE writing: a fast daemon can reply and
         // close before we get here, and on macOS setsockopt on a socket whose
         // peer has shut down fails with EINVAL, which used to turn a valid
-        // reply already in the buffer into `.ask`.
-        guard setReceiveTimeout(fd, timeout) else { return .ask }
-        guard writeAll(line, fd: fd) else { return .ask }
+        // reply already in the buffer into no decision.
+        guard setReceiveTimeout(fd, timeout) else { return ApprovalReply(.undecided) }
+        guard writeAll(line, fd: fd) else { return ApprovalReply(.undecided) }
 
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 256)
         while !buffer.contains(0x0A) {
-            guard Date() < deadline else { return .ask }
+            guard Date() < deadline else { return ApprovalReply(.undecided) }
             let n = read(fd, &chunk, chunk.count)
-            if n <= 0 { return .ask }
+            if n <= 0 { return ApprovalReply(.undecided) }
             buffer.append(contentsOf: chunk[0..<n])
         }
         guard let newlineIndex = buffer.firstIndex(of: 0x0A),
               let reply = try? EventCoding.decoder.decode(ApprovalReply.self, from: Data(buffer[..<newlineIndex]))
-        else { return .ask }
-        return reply.decision
+        else { return ApprovalReply(.undecided) }
+        return reply
     }
 
     private static func connectedSocket(path: String) -> Int32? {
@@ -111,8 +111,4 @@ public enum EventSender {
             return true
         }
     }
-}
-
-private struct ApprovalReply: Decodable {
-    let decision: ApprovalDecision
 }

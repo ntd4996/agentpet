@@ -10,11 +10,14 @@ enum HookCLI {
         let now = Date()
         let parsed = HookArguments.parse(arguments)
         let kind = parsed.agent.flatMap(AgentKind.init(rawValue:)) ?? .claude
+        let flagged = parsed.makeEvent(now: now)
+        // Read once: a permission request needs the raw payload again below.
+        let stdin = flagged == nil && kind != .jcode ? FileHandle.standardInput.readDataToEndOfFile() : Data()
         // jcode describes the event in JCODE_HOOK_* env vars, not on stdin.
-        var event = parsed.makeEvent(now: now)
+        var event = flagged
             ?? (kind == .jcode
                 ? JcodeHookPayload.event(env: ProcessInfo.processInfo.environment, now: now)
-                : HookPayload.event(forAgent: kind, stdin: FileHandle.standardInput.readDataToEndOfFile(), now: now))
+                : HookPayload.event(forAgent: kind, stdin: stdin, now: now))
 
         // Tag the event with the terminal we're running in, so a click on the
         // session's bubble row can focus that exact window/tab later.
@@ -33,11 +36,19 @@ enum HookCLI {
             // (re-prompt loop) or a PreToolUse "deny". Exit 0 = do nothing, safely.
             exit(0)
         }
-        // Approval-gated events must reply with the hook's permission decision on
-        // stdout so Claude Code can allow/deny the tool call synchronously.
-        if event.approvalRequestId != nil {
-            let decision = EventSender.sendAndAwaitReply(event, socketPath: AgentPetPaths.socketPath)
-            print(ApprovalHookResponse.json(for: decision))
+        // Claude Code is showing a permission prompt. If the pet may answer it,
+        // wait for a click; its terminal prompt stays usable meanwhile. Printing
+        // nothing means "no decision", so every failure leaves it to the terminal.
+        if (parsed.agent ?? AgentKind.claude.rawValue) == AgentKind.claude.rawValue,
+           event.eventName == "PermissionRequest" {
+            guard let prompt = PermissionPrompt(stdin: stdin) else { exit(0) }
+            var request = event
+            request.approvalRequestId = UUID().uuidString
+            request.toolName = prompt.toolName
+            request.toolDetail = prompt.detail
+            request.toolQuestions = prompt.questions
+            let reply = EventSender.sendAndAwaitReply(request, socketPath: AgentPetPaths.socketPath)
+            if let output = prompt.hookOutput(for: reply) { print(output) }
             exit(0)
         }
         EventSender.send(event, socketPath: AgentPetPaths.socketPath, queueDir: AgentPetPaths.queueDir)

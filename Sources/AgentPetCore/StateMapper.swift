@@ -31,6 +31,9 @@ public enum StateMapper {
             case "UserPromptSubmit", "PreToolUse", "PostToolUse": return .working
             case "Notification": return .waiting
             case "Stop": return .done
+            // PermissionRequest is also ignored here: it only matters when the
+            // pet may answer it (see PermissionPrompt), otherwise Notification
+            // reports the wait.
             // SubagentStop fires when a Task() subagent finishes mid-session —
             // not when the main session is done. Ignoring it (nil = "no state
             // change") avoids a false done→working flicker.

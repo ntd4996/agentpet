@@ -106,7 +106,8 @@ struct FloatingPetView: View {
                 // Gate on the sessions the bubble will actually show: if the
                 // state/kind filters hide all of them, drawing AgentBubble
                 // would leave an empty (off-centre, contentless) bubble.
-                if bubbleSettings.multiAgentBubbleEnabled
+                if (bubbleSettings.multiAgentBubbleEnabled
+                    || AgentBubble.asking(model.sessions, settings: bubbleSettings) != nil)
                     && !AgentBubble.visible(model.sessions, settings: bubbleSettings).isEmpty {
                     alignedToPet(AgentBubble(sessions: model.sessions, petChat: true))
                 } else if !model.chatLine.isEmpty {
@@ -263,7 +264,15 @@ struct AgentBubble: View {
     static func visible(_ sessions: [AgentSession], settings: BubbleSettings) -> [AgentSession] {
         sessions
             .filter { !settings.hiddenKinds.contains($0.agentKind) }
-            .filter { settings.minStateFilter.includes($0.state) }
+            .filter { settings.minStateFilter.includes($0.state) || $0.pendingApproval != nil }
+    }
+
+    /// The session whose permission prompt takes over the bubble: the one that
+    /// has waited longest. Rotation, grouping or the row cap must not hide it.
+    static func asking(_ sessions: [AgentSession], settings: BubbleSettings) -> AgentSession? {
+        visible(sessions, settings: settings)
+            .filter { $0.pendingApproval != nil }
+            .min { ($0.stateSince, $0.id) < ($1.stateSince, $1.id) }
     }
 
     private var groupedSessions: [GroupedSession] {
@@ -323,6 +332,7 @@ struct AgentBubble: View {
     // Capsule for single visible row; rounded rect when taller or carousel dots are shown.
     private var useCapsule: Bool {
         isPetChat && groupedSessions.count <= 1 && settings.displayMode != .compact
+            && Self.asking(sessions, settings: settings) == nil
     }
 
     var body: some View {
@@ -391,6 +401,15 @@ struct AgentBubble: View {
 
     @ViewBuilder
     private var bubbleContent: some View {
+        if let session = Self.asking(sessions, settings: settings) {
+            AgentRow(session: session, count: 1, chatStyle: isPetChat)
+        } else {
+            sessionRows
+        }
+    }
+
+    @ViewBuilder
+    private var sessionRows: some View {
         switch settings.displayMode {
         case .list:
             ForEach(groupedSessions) { group in
@@ -897,6 +916,7 @@ private struct AgentRow: View {
         Group {
             if let pending = session.pendingApproval {
                 PendingApprovalRow(session: session, pending: pending, chatStyle: chatStyle)
+                    .id(pending.requestId)
             } else {
                 rowBody
             }
@@ -1093,46 +1113,223 @@ private struct AgentRow: View {
 
 // MARK: - Pending approval row
 
-/// Row shown instead of the normal status line when a session has a gated
-/// tool call awaiting the user's allow/deny decision.
-private struct PendingApprovalRow: View {
+private struct DetailBottomKey: PreferenceKey {
+    static let defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
+}
+
+/// Row shown instead of the normal status line while the agent's permission
+/// prompt is open: what it wants to run, or the questions it is asking.
+struct PendingApprovalRow: View {
     let session: AgentSession
     let pending: PendingApproval
     var chatStyle: Bool = false
     @ObservedObject private var settings = BubbleSettings.shared
+    @State private var expanded: Bool
+    @State private var questionIndex = 0
+    @State private var picked: [String] = []
+    @State private var answers: [String: [String]] = [:]
+    /// False just after the buttons change, so a click aimed at what was there
+    /// before (another request, "Show all", the last question) is ignored.
+    @State private var armed = false
+    /// Bottom edge of the expanded text inside its scroll area.
+    @State private var detailBottom: CGFloat = .infinity
 
     private static let waitingColor = Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0)
     private static let allowColor = Color(red: 0.13, green: 0.77, blue: 0.37)
     private static let denyColor = Color(red: 0.86, green: 0.23, blue: 0.23)
+    private static let maxDetailHeight: CGFloat = 180
+    private static let maxQuestionHeight: CGFloat = 300
+
+    init(session: AgentSession, pending: PendingApproval, chatStyle: Bool = false, expanded: Bool = false) {
+        self.session = session
+        self.pending = pending
+        self.chatStyle = chatStyle
+        _expanded = State(initialValue: expanded)
+    }
 
     private var rowMaxWidth: CGFloat {
         chatStyle ? AgentBubble.petContentMaxWidth : AgentBubble.contentMaxWidth
     }
 
+    /// Allow only shows once everything being approved is on screen.
+    private var showsWholeDetail: Bool { expanded || PermissionPrompt.fitsInRow(pending.detail) }
+    private var canAllow: Bool { !expanded || detailBottom <= Self.maxDetailHeight + 4 }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Circle().fill(Self.waitingColor).frame(width: 8, height: 8)
-            Text("\(pending.toolName): \(pending.summary)")
-                .font(.system(size: settings.fontSize.primaryPt, weight: .medium))
-                .foregroundStyle(textColor(0.82))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            decisionButton(title: NSLocalizedString("Allow", comment: "Approve a pending tool call"),
-                            tint: Self.allowColor, decision: .allow)
-            decisionButton(title: NSLocalizedString("Deny", comment: "Reject a pending tool call"),
-                            tint: Self.denyColor, decision: .deny)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Circle().fill(Self.waitingColor).frame(width: 8, height: 8)
+                Text(verbatim: title)
+                    .font(.system(size: settings.fontSize.primaryPt, weight: .semibold))
+                    .foregroundStyle(textColor(0.82))
+                    .lineLimit(1)
+            }
+            if pending.questions.indices.contains(questionIndex) {
+                questionView(pending.questions[questionIndex])
+            } else {
+                detailView
+            }
         }
         .frame(maxWidth: rowMaxWidth, alignment: .leading)
+        .task(id: "\(expanded) \(questionIndex)") {
+            armed = false
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled { armed = true }
+        }
     }
 
-    private func decisionButton(title: String, tint: Color, decision: ApprovalDecision) -> some View {
-        Button {
-            AppDaemon.shared.resolveApproval(sessionId: session.id, requestId: pending.requestId, decision: decision)
+    private func whenArmed(_ action: @escaping () -> Void) -> () -> Void {
+        { if armed { action() } }
+    }
+
+    private var title: String {
+        let project = session.project.map { ProjectNameStore.shared.label(for: $0) }
+        let what = pending.questions.isEmpty
+            ? pending.toolName : NSLocalizedString("Question", comment: "The agent is asking the user something")
+        return [project, what].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    // MARK: Commands and file edits
+
+    @ViewBuilder
+    private var detailView: some View {
+        if expanded {
+            ScrollView(.vertical) {
+                detailText.fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: DetailBottomKey.self,
+                                               value: geo.frame(in: .named("approvalDetail")).maxY)
+                    })
+            }
+            .coordinateSpace(name: "approvalDetail")
+            .frame(maxHeight: Self.maxDetailHeight)
+            .onPreferenceChange(DetailBottomKey.self) { bottom in
+                Task { @MainActor in detailBottom = bottom }
+            }
+        } else if showsWholeDetail {
+            detailText.fixedSize(horizontal: false, vertical: true)
+        } else {
+            detailText.lineLimit(2).truncationMode(.tail)
+        }
+        HStack(spacing: 6) {
+            if showsWholeDetail {
+                pill(NSLocalizedString("Allow", comment: "Approve a pending tool call"), tint: Self.allowColor) {
+                    resolve(ApprovalReply(.allow))
+                }
+                .disabled(!canAllow)
+                .opacity(canAllow ? 1 : 0.4)
+            } else {
+                pill(NSLocalizedString("Show all", comment: "Expand a long command before approving it"),
+                     tint: textColor(0.7)) {
+                    armed = false
+                    expanded = true
+                }
+            }
+            pill(NSLocalizedString("Deny", comment: "Reject a pending tool call"), tint: Self.denyColor) {
+                resolve(ApprovalReply(.deny))
+            }
+            if !canAllow {
+                Text("Scroll to the end to allow")
+                    .font(.system(size: settings.fontSize.secondaryPt))
+                    .foregroundStyle(textColor(0.5))
+            }
+        }
+    }
+
+    private var detailText: some View {
+        Text(verbatim: pending.detail)
+            .font(.system(size: settings.fontSize.secondaryPt, design: .monospaced))
+            .foregroundStyle(textColor(0.82))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: Questions
+
+    @ViewBuilder
+    private func questionView(_ question: PermissionQuestion) -> some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: PermissionPrompt.visible(question.question))
+                    .font(.system(size: settings.fontSize.primaryPt))
+                    .foregroundStyle(textColor(0.82))
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(question.options, id: \.label) { option in
+                    optionButton(option, in: question)
+                }
+            }
+        }
+        .frame(maxHeight: Self.maxQuestionHeight)
+        HStack(spacing: 6) {
+            if question.multiSelect, !picked.isEmpty {
+                let isLast = questionIndex == pending.questions.count - 1
+                pill(isLast ? NSLocalizedString("Send", comment: "Send the chosen answers")
+                            : NSLocalizedString("Next", comment: "Go to the next question"),
+                     tint: Self.allowColor) { answer(question, with: picked) }
+            }
+            Text("Another answer? Type it in the terminal.")
+                .font(.system(size: settings.fontSize.secondaryPt))
+                .foregroundStyle(textColor(0.5))
+        }
+    }
+
+    private func optionButton(_ option: PermissionQuestion.Option, in question: PermissionQuestion) -> some View {
+        let isPicked = picked.contains(option.label)
+        return Button {
+            guard armed else { return }
+            guard question.multiSelect else { return answer(question, with: [option.label]) }
+            if isPicked { picked.removeAll { $0 == option.label } } else { picked.append(option.label) }
         } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if question.multiSelect {
+                    Image(systemName: isPicked ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(isPicked ? Self.allowColor : textColor(0.5))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: PermissionPrompt.visible(option.label))
+                        .font(.system(size: settings.fontSize.secondaryPt, weight: .semibold))
+                        .foregroundStyle(textColor(0.82))
+                    if !option.description.isEmpty {
+                        Text(verbatim: PermissionPrompt.visible(option.description))
+                            .font(.system(size: settings.fontSize.secondaryPt))
+                            .foregroundStyle(textColor(0.6))
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(textColor(0.07)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func answer(_ question: PermissionQuestion, with labels: [String]) {
+        // Keep the order the options were offered in.
+        answers[question.question] = question.options.map(\.label).filter(labels.contains)
+        picked = []
+        if questionIndex < pending.questions.count - 1 {
+            armed = false
+            questionIndex += 1
+        } else {
+            resolve(ApprovalReply(.allow, answers: answers))
+        }
+    }
+
+    // MARK: Shared
+
+    private func resolve(_ reply: ApprovalReply) {
+        AppDaemon.shared.resolveApproval(sessionId: session.id, requestId: pending.requestId, reply: reply)
+    }
+
+    private func pill(_ title: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: whenArmed(action)) {
             Text(title)
                 .font(.system(size: settings.fontSize.secondaryPt, weight: .semibold))
                 .foregroundStyle(tint)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(tint.opacity(0.12)))
         }

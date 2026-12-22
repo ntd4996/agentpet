@@ -20,7 +20,21 @@ public final class SessionStore {
 
     public var archiveStore: SessionArchiveStore?
 
-    private var byID: [String: AgentSession] = [:]
+    /// Called with the request id whenever a session stops showing a pending
+    /// approval, whatever the reason, so the waiting hook can be released.
+    public var onApprovalDropped: ((String) -> Void)?
+
+    private var byID: [String: AgentSession] = [:] {
+        didSet {
+            guard let onApprovalDropped else { return }
+            for (id, old) in oldValue {
+                if let requestId = old.pendingApproval?.requestId,
+                   byID[id]?.pendingApproval?.requestId != requestId {
+                    onApprovalDropped(requestId)
+                }
+            }
+        }
+    }
 
     public init(doneToIdleAfter: TimeInterval = 30,
                 removeIdleAfter: TimeInterval = 600,
@@ -86,16 +100,21 @@ public final class SessionStore {
             byID.removeValue(forKey: event.sessionId)
             return nil
         }
-        guard var state = StateMapper.state(for: event.agentKind, eventName: event.eventName) else {
-            return nil
-        }
+        // A permission request the pet can answer always means "waiting".
+        let mapped = event.approvalRequestId != nil
+            ? AgentState.waiting
+            : StateMapper.state(for: event.agentKind, eventName: event.eventName)
+        guard let state = mapped else { return nil }
 
         let pendingApproval: PendingApproval?
         if let requestId = event.approvalRequestId {
-            state = .waiting
             pendingApproval = PendingApproval(
-                requestId: requestId, toolName: event.toolName ?? "", summary: event.toolSummary ?? ""
+                requestId: requestId, toolName: event.toolName ?? "",
+                detail: event.toolDetail ?? "", questions: event.toolQuestions ?? []
             )
+        } else if event.eventName == "Notification" {
+            // Claude Code also sends this for the prompt that is still open.
+            pendingApproval = byID[event.sessionId]?.pendingApproval
         } else {
             pendingApproval = nil
         }
@@ -137,12 +156,21 @@ public final class SessionStore {
     /// Clears the pending approval for `id` and moves it to `.working`, but
     /// only if `requestId` matches; otherwise a no-op returning `false`.
     @discardableResult
-    public func resolveApproval(id: String, requestId: String) -> Bool {
+    public func resolveApproval(id: String, requestId: String, now: Date = Date()) -> Bool {
         guard var session = byID[id], session.pendingApproval?.requestId == requestId else { return false }
         session.pendingApproval = nil
         session.state = .working
+        session.updatedAt = now
         byID[id] = session
         return true
+    }
+
+    /// Drops an unanswered approval, leaving the session waiting: the agent's
+    /// own prompt is still open.
+    public func expireApproval(requestId: String) {
+        for (id, session) in byID where session.pendingApproval?.requestId == requestId {
+            byID[id]?.pendingApproval = nil
+        }
     }
 
     /// Demotes stale `done` sessions to `idle`, removes long-idle ones, and

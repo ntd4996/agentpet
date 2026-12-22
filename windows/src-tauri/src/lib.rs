@@ -5,6 +5,7 @@ pub mod hooks;
 pub mod jcode;
 pub mod jcode_usage;
 pub mod limits;
+mod permission;
 pub mod server;
 pub mod statemap;
 pub mod transcript;
@@ -372,11 +373,29 @@ fn focus_terminal(program: String, focus_url: String) {
     let _ = program;
 }
 
-/// Deliver the user's Allow/Deny decision for a gated tool call back to the
-/// parked hook request (see server::handle_approval).
+/// The user's answer to a permission request shown on the pet (see
+/// server::park_approval).
 #[tauri::command]
-fn resolve_approval(id: String, decision: String) {
-    crate::server::resolve_approval(&id, &decision);
+fn resolve_approval(
+    app: tauri::AppHandle,
+    id: String,
+    decision: String,
+    answers: Option<std::collections::HashMap<String, Vec<String>>>,
+) {
+    crate::server::resolve_approval(&app, &id, &decision, answers.unwrap_or_default());
+}
+
+#[tauri::command]
+fn get_permission_gate() -> bool {
+    !permission::gated_tools().is_empty()
+}
+
+#[tauri::command]
+async fn set_permission_gate(on: bool) -> Result<(), String> {
+    permission::set_enabled(on).map_err(|e| e.to_string())?;
+    // Hooks installed by an older version lack PermissionRequest.
+    if on { hooks::refresh_claude().map_err(|e| e.to_string())?; }
+    Ok(())
 }
 
 /// Split-pet: ensure exactly one extra pet window `pet-<projectId>` exists per
@@ -482,6 +501,15 @@ fn url_component(s: &str) -> String {
         .collect()
 }
 
+/// Runs `f` on the main thread and waits for its result. Monitor queries need
+/// this: on Linux Tauri reads monitor details through GDK on the calling thread,
+/// and X11 calls from a second thread end the app with an X error.
+fn on_main<T: Send + 'static>(app: &tauri::AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || { let _ = tx.send(f()); }).ok()?;
+    rx.recv().ok()
+}
+
 /// Hangs the stats card off a pet window like the macOS popover (above the pet
 /// when it fits, else below, else beside it; see `geometry::place_card`) and
 /// tells the card where its arrow goes. Also re-run when the card resizes, so it
@@ -502,11 +530,15 @@ fn place_stats(app: &tauri::AppHandle, win: &tauri::WebviewWindow, base_h: f64) 
     // Scale of the monitor the card will be on (the pet's), not of the one the
     // stats window sits on right now: on mixed-DPI setups the first placement
     // would otherwise be sized for the wrong monitor.
-    let target_mon = app
-        .monitor_from_point(centre.0 as f64, centre.1 as f64)
-        .ok()
-        .flatten()
-        .or_else(|| pet.current_monitor().ok().flatten());
+    let (handle, anchor) = (app.clone(), pet.clone());
+    let target_mon = on_main(app, move || {
+        handle
+            .monitor_from_point(centre.0 as f64, centre.1 as f64)
+            .ok()
+            .flatten()
+            .or_else(|| anchor.current_monitor().ok().flatten())
+    })
+    .flatten();
     let win_sf = win.scale_factor().unwrap_or(1.0);
     let sf = target_mon.as_ref().map(|m| m.scale_factor()).unwrap_or(win_sf);
     let want_h = STATS_WANT_H.lock().ok().and_then(|g| *g).unwrap_or(base_h);
@@ -611,7 +643,8 @@ fn show_transient(app: &tauri::AppHandle, label: &str, url: &str, base_h: f64, e
         };
         let mut x = cur.x - w / 2.0;
         let mut y = cur.y - h - 12.0; // prefer above the cursor (tray at bottom)
-        if let Ok(Some(mon)) = app.monitor_from_point(cur.x, cur.y) {
+        let handle = app.clone();
+        if let Some(Ok(Some(mon))) = on_main(app, move || handle.monitor_from_point(cur.x, cur.y)) {
             let mp = mon.position();
             let ms = mon.size();
             if y < mp.y as f64 {
@@ -686,6 +719,8 @@ pub fn run() {
             open_url,
             focus_terminal,
             resolve_approval,
+            get_permission_gate,
+            set_permission_gate,
             sync_project_windows,
             set_lang,
             set_tray_status,
@@ -820,7 +855,8 @@ pub fn run() {
                             // Only once the mouse is released, so an ongoing
                             // drag is never fought.
                             if !mouse_down() {
-                                if let (Ok(size), Ok(mons)) = (win.outer_size(), win.available_monitors()) {
+                                let w = win.clone();
+                                if let (Ok(size), Some(Ok(mons))) = (win.outer_size(), on_main(&handle, move || w.available_monitors())) {
                                     let areas: Vec<geometry::Rect> = mons.iter().map(|m| {
                                         let wa = m.work_area();
                                         (wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32)

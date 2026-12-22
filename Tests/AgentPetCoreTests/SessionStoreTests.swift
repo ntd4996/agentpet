@@ -44,7 +44,7 @@ final class StateMapperTests: XCTestCase {
         // Every event we register must either map to a state, end the session,
         // or be an intentionally-ignored event (documented here).
         let intentionallyIgnored: [AgentKind: Set<String>] = [
-            .claude: ["SubagentStop"],
+            .claude: ["SubagentStop", "PermissionRequest"],
             .codex: ["SubagentStop"],
             .cursor: ["subagentStop"],
             .droid: ["SubagentStop"],
@@ -296,12 +296,12 @@ final class SessionStoreTests: XCTestCase {
     // MARK: - pendingApproval gating
 
     private func approvalEvent(
-        requestId: String? = "req-1", toolName: String? = "Bash", toolSummary: String? = "npm test",
+        requestId: String? = "req-1", toolName: String? = "Bash", toolDetail: String? = "npm test",
         session: String = "s1", at date: Date
     ) -> AgentEvent {
         AgentEvent(
             sessionId: session, agentKind: .claude, eventName: "PreToolUse", project: "/proj",
-            approvalRequestId: requestId, toolName: toolName, toolSummary: toolSummary, timestamp: date
+            approvalRequestId: requestId, toolName: toolName, toolDetail: toolDetail, timestamp: date
         )
     }
 
@@ -311,7 +311,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(s?.state, .waiting, "a gated tool request must override the PreToolUse .working mapping")
         XCTAssertEqual(s?.pendingApproval?.requestId, "req-1")
         XCTAssertEqual(s?.pendingApproval?.toolName, "Bash")
-        XCTAssertEqual(s?.pendingApproval?.summary, "npm test")
+        XCTAssertEqual(s?.pendingApproval?.detail, "npm test")
     }
 
     func testSubsequentEventWithoutApprovalIdClearsPendingApproval() {
@@ -325,11 +325,11 @@ final class SessionStoreTests: XCTestCase {
         let store = SessionStore()
         store.apply(approvalEvent(requestId: "req-1", at: t0), now: t0)
         let second = store.apply(
-            approvalEvent(requestId: "req-2", toolName: "Bash", toolSummary: "rm -rf tmp", at: t0.addingTimeInterval(1)),
+            approvalEvent(requestId: "req-2", toolName: "Bash", toolDetail: "rm -rf tmp", at: t0.addingTimeInterval(1)),
             now: t0.addingTimeInterval(1)
         )
         XCTAssertEqual(second?.pendingApproval?.requestId, "req-2", "newest pending approval wins, it does not queue")
-        XCTAssertEqual(second?.pendingApproval?.summary, "rm -rf tmp")
+        XCTAssertEqual(second?.pendingApproval?.detail, "rm -rf tmp")
     }
 
     func testResolveApprovalClearsPendingApprovalAndSetsWorkingWhenIdMatches() {
@@ -349,6 +349,45 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(store.session(id: "s1")?.pendingApproval?.requestId, "req-1",
                        "mismatched requestId must not clear an unrelated/newer pending approval")
         XCTAssertEqual(store.session(id: "s1")?.state, .waiting)
+    }
+
+    func testNotificationKeepsPendingApproval() {
+        let store = SessionStore()
+        store.apply(approvalEvent(at: t0), now: t0)
+        let updated = store.apply(event("Notification"), now: t0.addingTimeInterval(6))
+        XCTAssertEqual(updated?.pendingApproval?.requestId, "req-1",
+                       "Claude Code notifies about the same prompt a few seconds later")
+        XCTAssertEqual(updated?.state, .waiting)
+    }
+
+    /// Every way a pending approval can disappear must release its hook.
+    func testDroppedApprovalsAreReported() {
+        func dropped(_ change: (SessionStore) -> Void) -> [String] {
+            let store = SessionStore()
+            var ids: [String] = []
+            store.onApprovalDropped = { ids.append($0) }
+            store.apply(approvalEvent(at: t0), now: t0)
+            XCTAssertEqual(ids, [])
+            change(store)
+            return ids
+        }
+        XCTAssertEqual(dropped { $0.apply(self.event("PreToolUse"), now: self.t0) }, ["req-1"], "answered in the terminal")
+        XCTAssertEqual(dropped { $0.apply(self.event("SessionEnd"), now: self.t0) }, ["req-1"])
+        XCTAssertEqual(dropped { $0.apply(self.approvalEvent(requestId: "req-2", at: self.t0), now: self.t0) }, ["req-1"])
+        XCTAssertEqual(dropped { $0.remove(id: "s1") }, ["req-1"])
+        XCTAssertEqual(dropped { $0.clear() }, ["req-1"])
+        XCTAssertEqual(dropped { $0.prune(now: self.t0.addingTimeInterval(301)) }, ["req-1"])
+        XCTAssertEqual(dropped { $0.apply(self.event("Notification"), now: self.t0) }, [])
+    }
+
+    func testExpireApprovalKeepsSessionWaiting() {
+        let store = SessionStore()
+        store.apply(approvalEvent(at: t0), now: t0)
+        store.expireApproval(requestId: "other")
+        XCTAssertNotNil(store.session(id: "s1")?.pendingApproval)
+        store.expireApproval(requestId: "req-1")
+        XCTAssertNil(store.session(id: "s1")?.pendingApproval)
+        XCTAssertEqual(store.session(id: "s1")?.state, .waiting, "the terminal prompt is still open")
     }
 
     func testResolveApprovalNoOpsWhenSessionMissing() {

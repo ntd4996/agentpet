@@ -2,7 +2,7 @@ import { listen, emit } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { Pet, HIT_PAD } from "./pet";
 import { SessionStore, aggregateMood, type AgentEventPayload } from "./state";
-import { BubbleRenderer } from "./bubble";
+import { BubbleRenderer, pendingSession } from "./bubble";
 import { loadCatalog, savedSlug, saveSlug, rememberPetUrl, selectedPetUrl } from "./catalog";
 import { t, setLang, type Lang } from "./i18n";
 import { bubbleLines, PET_CHAT } from "./activity";
@@ -67,6 +67,7 @@ if (IS_MAIN) (async () => {
 
 const canvas = document.getElementById("pet") as HTMLCanvasElement;
 const bubbleEl = document.getElementById("bubble") as HTMLDivElement;
+const petRoot = document.getElementById("pet-root") as HTMLElement;
 const pet = new Pet(canvas);
 const store = new SessionStore();
 const bubble = new BubbleRenderer(bubbleEl);
@@ -231,7 +232,10 @@ function render() {
   const reactiveActive = Date.now() < reactiveUntil && !!reactiveLine;
 
   const multi = localStorage.getItem("ap_multi") !== "0";
-  if ((mood === "working" || mood === "waiting") && !multi) {
+  const asking = pendingSession(sessions);
+  if (asking) {
+    bubble.renderApproval(asking);
+  } else if ((mood === "working" || mood === "waiting") && !multi) {
     // Simple-bubble mode (mac: multi-agent off) , one plain chat line.
     if (resolved !== prevSimpleMood) { pickMoodLine(mood); prevSimpleMood = resolved; }
     if (!moodLine) pickMoodLine(mood);
@@ -286,7 +290,11 @@ setInterval(() => bubble.tickClocks(), 1000);
 // above the pet's head (the sprite rarely fills the whole canvas height).
 function snugBubble() {
   const gap = Math.max(0, canvas.clientHeight * pet.headroom - 4);
-  bubbleEl.style.transform = `translateY(${gap}px)`;
+  // A permission prompt can be taller than the room above the pet; it then
+  // covers part of the pet instead of being cut off at the window's top.
+  const top = bubbleEl.classList.contains("asking")
+    ? innerHeight - petRoot.offsetHeight + bubbleEl.offsetTop + gap : 0;
+  bubbleEl.style.transform = `translateY(${gap + Math.max(0, 4 - top)}px)`;
 }
 
 // Tray tooltip mirrors the macOS menu bar count (N working / N waiting).
@@ -349,20 +357,17 @@ function maybeNotify(e: AgentEventPayload) {
 
 // --- agent events from the Rust listener -------------------------------------
 listen<AgentEventPayload>("agent-event", (e) => {
-  maybeNotify(e.payload);
+  // One alert per permission prompt: Claude Code follows up with a Notification.
+  if (e.payload.approval || !store.hasApproval(e.payload.agent, e.payload.session)) maybeNotify(e.payload);
   store.update(e.payload);
   const owned = store.active().filter((s) => ownsProject(s.project)).length;
   flashReactive(reactive.evaluate("sessionCount", owned));
   render();
 });
-// Approval gate: the daemon parked a gated PreToolUse , show Allow/Deny.
-listen<{ id: string; session: string; tool: string; summary: string }>("agent-approval", (e) => {
-  const p = e.payload;
-  store.setApproval(p.session, { id: p.id, tool: p.tool, summary: p.summary });
-  render();
-});
-listen<{ id: string; session: string }>("agent-approval-resolved", (e) => {
-  store.clearApproval(e.payload.session);
+listen<{ id: string; session: string; decided: boolean }>("agent-approval-resolved", (e) => {
+  // So the next prompt of this session alerts again.
+  if (e.payload.decided) lastState.set(`claude:${e.payload.session}`, "working");
+  store.resolveApproval(e.payload.id, e.payload.decided);
   render();
 });
 listen<{ agent: string; session: string; title: string }>("agent-title", (e) => {
@@ -413,8 +418,16 @@ if (IS_MAIN) {
   });
 }
 // Settings window: dismiss one session / clear all (mac popover actions).
-listen<string>("session-dismiss", (e) => { store.removeKey(e.payload); render(); });
-listen("sessions-clear", () => { store.clear(); render(); });
+listen<string>("session-dismiss", (e) => { releaseApprovals(e.payload); store.removeKey(e.payload); render(); });
+listen("sessions-clear", () => { releaseApprovals(); store.clear(); render(); });
+/// Dismissing a session leaves its permission prompt to the terminal.
+function releaseApprovals(key?: string) {
+  if (!IS_MAIN) return;
+  for (const s of store.snapshot()) {
+    if (!s.pendingApproval || (key && key !== `${s.agent}:${s.session}`)) continue;
+    invoke("resolve_approval", { id: s.pendingApproval.id, decision: "none" }).catch(() => {});
+  }
+}
 // A freshly opened Settings window asks for the current sessions.
 listen("sessions-request", () => {
   for (const s of store.snapshot()) emit("session-snapshot", s);
@@ -491,7 +504,6 @@ document.addEventListener("contextmenu", (e) => {
 // Report the interactive region (physical px) for Windows click-through: the
 // union of the SPRITE's true bounds and the visible bubble , not the whole
 // canvas, so the empty space beside the pet passes clicks to apps below.
-const petRoot = document.getElementById("pet-root") as HTMLElement;
 let lastHitSig = "";
 function reportHitRect() {
   const d = window.devicePixelRatio || 1;

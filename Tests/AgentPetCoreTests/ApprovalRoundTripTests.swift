@@ -9,8 +9,8 @@ final class ApprovalRoundTripTests: XCTestCase {
 
     private func makeApprovalEvent(requestId: String) -> AgentEvent {
         AgentEvent(
-            sessionId: "s1", agentKind: .claude, eventName: "PreToolUse",
-            approvalRequestId: requestId, toolName: "Bash", toolSummary: "rm -rf /tmp/x",
+            sessionId: "s1", agentKind: .claude, eventName: "PermissionRequest",
+            approvalRequestId: requestId, toolName: "Bash", toolDetail: "rm -rf /tmp/x",
             timestamp: Date(timeIntervalSince1970: 1)
         )
     }
@@ -24,12 +24,12 @@ final class ApprovalRoundTripTests: XCTestCase {
         let eventReceived = expectation(description: "onEvent invoked")
         try server.start { event in
             XCTAssertEqual(event.approvalRequestId, requestId)
-            PendingApprovalRegistry.shared.resolve(requestId: requestId, decision: .allow)
+            PendingApprovalRegistry.shared.resolve(requestId: requestId, reply: ApprovalReply(.allow))
             eventReceived.fulfill()
         }
 
         let event = makeApprovalEvent(requestId: requestId)
-        let resultBox = Box<ApprovalDecision>()
+        let resultBox = Box<ApprovalReply>()
         let replyReceived = expectation(description: "reply received")
         DispatchQueue.global().async {
             resultBox.value = EventSender.sendAndAwaitReply(event, socketPath: path, timeout: 5)
@@ -37,7 +37,7 @@ final class ApprovalRoundTripTests: XCTestCase {
         }
 
         wait(for: [eventReceived, replyReceived], timeout: 5)
-        XCTAssertEqual(resultBox.value, .allow)
+        XCTAssertEqual(resultBox.value, ApprovalReply(.allow))
     }
 
     func testDenyRoundTrip() throws {
@@ -48,12 +48,12 @@ final class ApprovalRoundTripTests: XCTestCase {
         let requestId = "req-deny-\(UUID().uuidString)"
         let eventReceived = expectation(description: "onEvent invoked")
         try server.start { event in
-            PendingApprovalRegistry.shared.resolve(requestId: requestId, decision: .deny)
+            PendingApprovalRegistry.shared.resolve(requestId: requestId, reply: ApprovalReply(.deny))
             eventReceived.fulfill()
         }
 
         let event = makeApprovalEvent(requestId: requestId)
-        let resultBox = Box<ApprovalDecision>()
+        let resultBox = Box<ApprovalReply>()
         let replyReceived = expectation(description: "reply received")
         DispatchQueue.global().async {
             resultBox.value = EventSender.sendAndAwaitReply(event, socketPath: path, timeout: 5)
@@ -61,10 +61,10 @@ final class ApprovalRoundTripTests: XCTestCase {
         }
 
         wait(for: [eventReceived, replyReceived], timeout: 5)
-        XCTAssertEqual(resultBox.value, .deny)
+        XCTAssertEqual(resultBox.value, ApprovalReply(.deny))
     }
 
-    func testTimeoutReturnsAskWithoutHanging() throws {
+    func testTimeoutReturnsNoDecisionWithoutHanging() throws {
         let path = "/tmp/agentpet-\(UUID().uuidString).sock"
         let server = EventSocketServer(path: path)
         defer { server.stop() }
@@ -75,7 +75,7 @@ final class ApprovalRoundTripTests: XCTestCase {
         try server.start { _ in eventReceived.fulfill() }
 
         let event = makeApprovalEvent(requestId: requestId)
-        let resultBox = Box<ApprovalDecision>()
+        let resultBox = Box<ApprovalReply>()
         let replyReceived = expectation(description: "reply received")
         DispatchQueue.global().async {
             resultBox.value = EventSender.sendAndAwaitReply(event, socketPath: path, timeout: 1)
@@ -83,16 +83,16 @@ final class ApprovalRoundTripTests: XCTestCase {
         }
 
         wait(for: [eventReceived, replyReceived], timeout: 3)
-        XCTAssertEqual(resultBox.value, .ask)
+        XCTAssertEqual(resultBox.value, ApprovalReply(.undecided))
     }
 
-    func testNoDaemonReturnsAskImmediately() {
+    func testNoDaemonReturnsNoDecisionImmediately() {
         let path = "/tmp/agentpet-\(UUID().uuidString).sock" // nothing listening here
         let start = Date()
         let decision = EventSender.sendAndAwaitReply(
             makeApprovalEvent(requestId: "req-no-daemon"), socketPath: path, timeout: 5
         )
-        XCTAssertEqual(decision, .ask)
+        XCTAssertEqual(decision, ApprovalReply(.undecided))
         XCTAssertLessThan(Date().timeIntervalSince(start), 2, "connect failure must not wait for the timeout")
     }
 
@@ -138,36 +138,5 @@ final class ApprovalRoundTripTests: XCTestCase {
         close(fds[1])
         XCTAssertNotEqual(setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &tv, size), 0,
                           "peer closed: macOS rejects SO_RCVTIMEO")
-    }
-
-    func testApprovalResponseJSONForAllow() throws {
-        try assertApprovalResponseJSON(.allow, expectedPermissionDecision: "allow")
-    }
-
-    func testApprovalResponseJSONForDeny() throws {
-        try assertApprovalResponseJSON(.deny, expectedPermissionDecision: "deny")
-    }
-
-    func testApprovalResponseJSONForAsk() throws {
-        try assertApprovalResponseJSON(.ask, expectedPermissionDecision: "ask")
-    }
-
-    private func assertApprovalResponseJSON(
-        _ decision: ApprovalDecision, expectedPermissionDecision: String,
-        file: StaticString = #filePath, line: UInt = #line
-    ) throws {
-        let json = ApprovalHookResponse.json(for: decision)
-        let data = try XCTUnwrap(json.data(using: .utf8), file: file, line: line)
-        let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let hookSpecificOutput = try XCTUnwrap(
-            parsed?["hookSpecificOutput"] as? [String: Any], file: file, line: line
-        )
-        XCTAssertEqual(
-            hookSpecificOutput["hookEventName"] as? String, "PreToolUse", file: file, line: line
-        )
-        XCTAssertEqual(
-            hookSpecificOutput["permissionDecision"] as? String, expectedPermissionDecision,
-            file: file, line: line
-        )
     }
 }

@@ -122,38 +122,37 @@ pub fn run_hook(args: &[String]) {
         terminal_focus_url,
     };
 
-    // Approval gate (opt-in): a Claude PreToolUse for a whitelisted tool blocks on
-    // the user's Allow/Deny in the bubble, then prints Claude Code's
-    // permissionDecision JSON. Any failure (no app, timeout) falls back to "ask" ,
-    // the normal interactive prompt , so the gate never silently allows or denies.
-    if payload.agent == "claude"
-        && payload.event == "PreToolUse"
-        && crate::server::gated_tools().contains(&payload.tool)
-    {
-        let decision = post_await(&payload.to_json()).unwrap_or_else(|| "ask".to_string());
-        println!("{}", permission_json(&decision));
+    // Claude Code is showing a permission prompt. If the pet may answer it, wait
+    // for a click; the terminal prompt stays usable meanwhile. Printing nothing
+    // means "no decision", so every failure leaves it to the terminal.
+    if payload.agent == "claude" && payload.event == "PermissionRequest" {
+        let prompt = crate::permission::Prompt::parse(&v, &crate::permission::gated_tools());
+        if let (Some(prompt), Some(nonce)) = (prompt, crate::permission::random_hex()) {
+            let mut body = payload.to_value();
+            body["approval"] = serde_json::json!({
+                "detail": prompt.detail, "questions": prompt.questions, "nonce": nonce,
+            });
+            let output = post_await(&body.to_string())
+                .and_then(|reply| crate::permission::verified_reply(&reply, &nonce))
+                .and_then(|reply| prompt.hook_output(&reply));
+            if let Some(output) = output {
+                println!("{output}");
+            }
+        }
         std::process::exit(0);
     }
 
     post_and_exit(payload);
 }
 
-fn permission_json(decision: &str) -> String {
-    let d = if decision == "allow" || decision == "deny" { decision } else { "ask" };
-    serde_json::json!({
-        "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": d }
-    })
-    .to_string()
-}
-
-/// POSTs the gated event and blocks (up to 12 s , longer than the daemon's 10 s
-/// so the reply always lands) for the decision in the response body.
+/// POSTs the permission request and blocks for the reply body, a little longer
+/// than the app waits for a click so its reply always lands.
 fn post_await(body: &str) -> Option<String> {
     use std::time::Duration;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], crate::server::HOOK_PORT));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     stream.set_write_timeout(Some(Duration::from_millis(500))).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(12))).ok()?;
+    stream.set_read_timeout(Some(crate::server::APPROVAL_WAIT + Duration::from_secs(5))).ok()?;
     let req = format!(
         "POST /event HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
@@ -162,7 +161,7 @@ fn post_await(body: &str) -> Option<String> {
     stream.write_all(req.as_bytes()).ok()?;
     let mut resp = String::new();
     stream.read_to_string(&mut resp).ok()?;
-    resp.split("\r\n\r\n").nth(1).map(|s| s.trim().to_string())
+    resp.split_once("\r\n\r\n").map(|(_, body)| body.trim().to_string())
 }
 
 /// Which terminal the hook runs in, for click-to-focus. `TERM_PROGRAM` names it;
@@ -257,6 +256,10 @@ struct Payload {
 
 impl Payload {
     fn to_json(&self) -> String {
+        self.to_value().to_string()
+    }
+
+    fn to_value(&self) -> Value {
         serde_json::json!({
             "agent": self.agent, "event": self.event, "session": self.session,
             "project": self.project, "message": self.message, "tool": self.tool,
@@ -265,7 +268,6 @@ impl Payload {
             "terminalProgram": self.terminal_program, "terminalFocusUrl": self.terminal_focus_url,
             "ts": now_millis(),
         })
-        .to_string()
     }
 }
 

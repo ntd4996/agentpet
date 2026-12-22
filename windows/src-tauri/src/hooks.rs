@@ -51,7 +51,7 @@ struct Spec {
 fn spec(kind: &str) -> Option<Spec> {
     Some(match kind {
         "claude" => Spec { style: Style::ClaudeNested, rel_path: &[".claude", "settings.json"],
-            events: &["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SubagentStop", "SessionEnd"] },
+            events: &["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Notification", "Stop", "SubagentStop", "SessionEnd"] },
         "codex" => Spec { style: Style::ClaudeNested, rel_path: &[".codex", "hooks.json"],
             events: &["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop", "SubagentStop", "SessionEnd", "Interrupt"] },
         "gemini" => Spec { style: Style::ClaudeNested, rel_path: &[".gemini", "settings.json"],
@@ -254,6 +254,11 @@ pub fn toggle(kind: &str) -> Result<bool, String> {
         install(kind).map_err(|e| e.to_string())?;
         Ok(true)
     }
+}
+
+/// Re-applies Claude's hooks if the user already has them; never installs them.
+pub fn refresh_claude() -> std::io::Result<()> {
+    if is_installed("claude") { install("claude") } else { Ok(()) }
 }
 
 fn install(kind: &str) -> std::io::Result<()> {

@@ -21,7 +21,7 @@ final class PendingApprovalRegistryTests: XCTestCase {
         let (readFD, writeFD) = makePipe()
         registry.register(requestId: "req-1", fd: writeFD)
 
-        let resolved = registry.resolve(requestId: "req-1", decision: .allow)
+        let resolved = registry.resolve(requestId: "req-1", reply: ApprovalReply(.allow))
         XCTAssertTrue(resolved)
 
         let output = readAll(readFD)
@@ -33,8 +33,8 @@ final class PendingApprovalRegistryTests: XCTestCase {
         let (readFD, writeFD) = makePipe()
         registry.register(requestId: "req-1", fd: writeFD)
 
-        XCTAssertTrue(registry.resolve(requestId: "req-1", decision: .deny))
-        XCTAssertFalse(registry.resolve(requestId: "req-1", decision: .allow),
+        XCTAssertTrue(registry.resolve(requestId: "req-1", reply: ApprovalReply(.deny)))
+        XCTAssertFalse(registry.resolve(requestId: "req-1", reply: ApprovalReply(.allow)),
                         "second resolve for the same requestId must be a no-op")
 
         // Only one write/close should have happened; reading to EOF must not hang or crash.
@@ -43,23 +43,28 @@ final class PendingApprovalRegistryTests: XCTestCase {
 
     func testResolveUnknownRequestIdReturnsFalse() {
         let registry = PendingApprovalRegistry()
-        XCTAssertFalse(registry.resolve(requestId: "never-registered", decision: .ask))
+        XCTAssertFalse(registry.resolve(requestId: "never-registered", reply: ApprovalReply(.undecided)))
     }
 
-    func testUnresolvedRequestAutoResolvesToAskAfterTimeout() {
+    func testUnresolvedRequestAutoResolvesToNoDecisionAfterTimeout() {
         let registry = PendingApprovalRegistry()
         let (readFD, writeFD) = makePipe()
         let expectation = expectation(description: "timeout auto-resolve")
+        let timedOut = self.expectation(description: "timeout reported to the UI")
+        registry.onTimeout = { id in
+            XCTAssertEqual(id, "req-timeout")
+            timedOut.fulfill()
+        }
 
         registry.register(requestId: "req-timeout", fd: writeFD, timeout: 0.2)
 
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 2)
+        wait(for: [expectation, timedOut], timeout: 2)
 
         let output = readAll(readFD)
-        XCTAssertEqual(output, "{\"decision\":\"ask\"}\n", "no manual resolve before timeout -> auto .ask")
+        XCTAssertEqual(output, "{\"decision\":\"none\"}\n", "no manual resolve before timeout -> no decision")
     }
 
     func testManualResolveBeforeTimeoutPreventsAutoAskOverwrite() {
@@ -67,7 +72,7 @@ final class PendingApprovalRegistryTests: XCTestCase {
         let (readFD, writeFD) = makePipe()
 
         registry.register(requestId: "req-early", fd: writeFD, timeout: 0.2)
-        XCTAssertTrue(registry.resolve(requestId: "req-early", decision: .allow))
+        XCTAssertTrue(registry.resolve(requestId: "req-early", reply: ApprovalReply(.allow)))
 
         // Wait past the timeout window; the auto-timeout must not fire again
         // (fd is already closed) and must not crash.
@@ -90,8 +95,8 @@ final class PendingApprovalRegistryTests: XCTestCase {
         close(fds[0])   // peer (the CLI side) goes away before the decision
 
         // Without SO_NOSIGPIPE this write raises SIGPIPE and kills the process.
-        XCTAssertTrue(registry.resolve(requestId: "req-gone", decision: .ask),
+        XCTAssertTrue(registry.resolve(requestId: "req-gone", reply: ApprovalReply(.undecided)),
                       "resolve still consumes the registration even when the write fails")
-        XCTAssertFalse(registry.resolve(requestId: "req-gone", decision: .ask))
+        XCTAssertFalse(registry.resolve(requestId: "req-gone", reply: ApprovalReply(.undecided)))
     }
 }

@@ -86,67 +86,6 @@ final class ClaudeHookPayloadTests: XCTestCase {
         XCTAssertEqual(event?.agentKind, .gemini)
         XCTAssertTrue(ActivityTheme.chef.running.contains(event?.message ?? ""), "got \(event?.message ?? "nil")")
     }
-
-    // MARK: - approval gating (PreToolUse + Bash)
-
-    func testPreToolUseBashPopulatesApprovalFields() {
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}"#
-        let event = payload(json)?.makeEvent(now: now, gatedTools: ["Bash"])
-        XCTAssertNotNil(event?.approvalRequestId, "must generate a request id for a gated tool")
-        XCTAssertEqual(event?.toolName, "Bash")
-        XCTAssertEqual(event?.toolSummary, "npm test")
-    }
-
-    func testPreToolUseBashTruncatesSummaryTo80Characters() {
-        let longCommand = String(repeating: "a", count: 200)
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"\#(longCommand)"}}"#
-        let event = payload(json)?.makeEvent(now: now, gatedTools: ["Bash"])
-        XCTAssertEqual(event?.toolSummary?.count, 80, "summary must be truncated to 80 chars")
-    }
-
-    func testPreToolUseBashWithNoCommandFallsBackToToolName() {
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"PreToolUse","tool_name":"Bash"}"#
-        let event = payload(json)?.makeEvent(now: now, gatedTools: ["Bash"])
-        XCTAssertEqual(event?.toolSummary, "Bash", "no command in tool_input -> summary falls back to tool name")
-    }
-
-    func testPreToolUseNonGatedToolLeavesApprovalFieldsNil() {
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/x"}}"#
-        let event = payload(json)?.makeEvent(now: now, gatedTools: ["Bash"])
-        XCTAssertNil(event?.approvalRequestId, "Read is not in the gated tool whitelist")
-        XCTAssertNil(event?.toolName)
-        XCTAssertNil(event?.toolSummary)
-    }
-
-    func testEmptyGatedToolsDisablesApprovalEvenForBash() {
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}"#
-        let event = payload(json)?.makeEvent(now: now, gatedTools: [])
-        XCTAssertNil(event?.approvalRequestId, "empty whitelist means the gate is off")
-        XCTAssertNil(event?.toolName)
-        XCTAssertNil(event?.toolSummary)
-    }
-
-    func testNonPreToolUseEventLeavesApprovalFieldsNilEvenForBash() {
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"Stop","tool_name":"Bash","tool_input":{"command":"npm test"}}"#
-        let event = payload(json)?.makeEvent(now: now, gatedTools: ["Bash"])
-        XCTAssertNil(event?.approvalRequestId, "only PreToolUse should ever trigger gating")
-        XCTAssertNil(event?.toolName)
-        XCTAssertNil(event?.toolSummary)
-    }
-
-    func testPreToolUseBashForNonClaudeKindLeavesApprovalFieldsNil() {
-        let json = #"{"session_id":"s","cwd":"/proj","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}"#
-
-        let codexEvent = payload(json)?.makeEvent(now: now, kind: .codex, gatedTools: ["Bash"])
-        XCTAssertNil(codexEvent?.approvalRequestId, "approval gating is a Claude-only contract")
-        XCTAssertNil(codexEvent?.toolName)
-        XCTAssertNil(codexEvent?.toolSummary)
-
-        let droidEvent = payload(json)?.makeEvent(now: now, kind: .droid, gatedTools: ["Bash"])
-        XCTAssertNil(droidEvent?.approvalRequestId, "approval gating is a Claude-only contract")
-        XCTAssertNil(droidEvent?.toolName)
-        XCTAssertNil(droidEvent?.toolSummary)
-    }
 }
 
 // MARK: - ApprovalGateConfig (opt-in whitelist file)
@@ -176,7 +115,7 @@ final class ApprovalGateConfigTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: path) }
         ApprovalGateConfig.setEnabled(true, path: path)
         XCTAssertTrue(ApprovalGateConfig.isEnabled(path: path))
-        XCTAssertEqual(ApprovalGateConfig.gatedTools(path: path), ["Bash"])
+        XCTAssertEqual(ApprovalGateConfig.gatedTools(path: path), PermissionPrompt.supportedTools)
     }
 
     func testSetEnabledFalseRemovesFile() {
@@ -185,6 +124,13 @@ final class ApprovalGateConfigTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: path))
         ApprovalGateConfig.setEnabled(false, path: path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        XCTAssertFalse(ApprovalGateConfig.isEnabled(path: path))
+    }
+
+    func testOnlyUnsupportedToolsCountsAsOff() throws {
+        let path = NSTemporaryDirectory() + "agentpet-gate-\(UUID().uuidString).json"
+        try #"{"tools":["WebFetch"]}"#.write(toFile: path, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: path) }
         XCTAssertFalse(ApprovalGateConfig.isEnabled(path: path))
     }
 }
