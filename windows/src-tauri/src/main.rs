@@ -6,8 +6,12 @@ fn main() {
     // uses a DMABUF renderer that fails to composite on certain GPU/compositor
     // combos (notably KDE + Wayland), leaving the window blank. Disable it unless
     // the user set their own value. Set before the webview initializes. (#52)
+    // Wayland sessions only: without that renderer WebKitGTK does not erase old
+    // frames of a transparent window, so past bubbles show through new ones.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+    {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     // Wayland compositors (GNOME) ignore always-on-top for client windows, so
