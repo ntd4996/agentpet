@@ -29,6 +29,31 @@ enum PetdexAssets {
         }
         throw PetdexError.badStatus(lastStatus)
     }
+
+    /// Streams an optional asset while enforcing `maxBytes` during download so an
+    /// oversized response is aborted after `maxBytes + 1` bytes instead of being
+    /// buffered in memory. Returns `nil` if the response is non-2xx, empty, or
+    /// exceeds `maxBytes`.
+    static func cappedData(_ url: URL, maxBytes: Int) async throws -> Data? {
+        guard maxBytes > 0 else { return nil }
+        let (bytes, resp) = try await URLSession.shared.bytes(for: request(url))
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+        guard (200..<300).contains(code) else { return nil }
+        if resp.expectedContentLength > Int64(maxBytes) {
+            return nil
+        }
+        var data = Data()
+        if resp.expectedContentLength > 0 {
+            data.reserveCapacity(min(maxBytes, Int(resp.expectedContentLength)))
+        }
+        for try await byte in bytes {
+            if data.count >= maxBytes {
+                return nil
+            }
+            data.append(byte)
+        }
+        return data.isEmpty ? nil : data
+    }
 }
 
 /// Downloads a pet pack (pet.json + spritesheet) into `~/.agentpet/pets/<slug>/`.
@@ -65,6 +90,22 @@ enum PetInstaller {
 
         let sheetData = try await PetdexAssets.data(spritesheetURL)
         try sheetData.write(to: sheetURL, options: .atomic)
+
+        // Optional bundled alert sounds declared in pet.json: best-effort download
+        // strictly inside the pack directory, streaming with a hard 1 MB byte cap.
+        let baseURL = petJsonURL.deletingLastPathComponent()
+        for relPath in PetPackExtras.declaredSoundRelativePaths(from: petJsonData) {
+            let remoteURL = baseURL.appendingPathComponent(relPath)
+            guard let audioData = try? await PetdexAssets.cappedData(
+                remoteURL, maxBytes: PetPackExtras.maxSoundFileBytes
+            ) else {
+                continue
+            }
+            guard let candidate = PetPackPaths.resolveFile(relPath, in: dir) else { continue }
+            try? fm.createDirectory(at: candidate.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let dest = PetPackPaths.resolveFile(relPath, in: dir) else { continue }
+            try? audioData.write(to: dest, options: .atomic)
+        }
 
         if report { reportInstall(slug: slug) }
         return meta.id ?? slug

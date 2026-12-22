@@ -65,12 +65,20 @@ final class BreakReminderController {
         case .breakDue:
             let mins = settings.workIntervalMinutes
             let brk = settings.breakLengthMinutes
+            let defaultLine = "Worked \(mins) min — let's rest \(brk) min 😴"
+            let packBreakLines = PetController.shared.selectedPetID.flatMap {
+                ImagePetStore.shared.pack(id: $0)?.extras.messages(for: "break")
+            }
+            let breakLine = PetPackExtras.resolveLines(
+                userCustom: nil,
+                packLines: packBreakLines,
+                builtIn: [defaultLine]
+            ).randomElement() ?? defaultLine
             NotificationManager.shared.notify(
                 title: "Time for a break",
                 body: "You've worked \(mins) min — rest \(brk) min 😴")
             NSSound(named: "Purr")?.play()
-            PetController.shared.beginBreakRest(
-                line: "Worked \(mins) min — let's rest \(brk) min 😴")
+            PetController.shared.beginBreakRest(line: breakLine)
         case .breakOver:
             PetController.shared.endBreakRest(line: "Break's over — back to it! 💪")
         }
