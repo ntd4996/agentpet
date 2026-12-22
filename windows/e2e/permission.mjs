@@ -25,8 +25,9 @@ mkdirSync(join(config, "AgentPet"), { recursive: true });
 writeFileSync(join(config, "AgentPet", ".onboarded"), "1");
 
 // ----- talking to the page -----------------------------------------------------
-// Linux: WebKitWebDriver through tauri-driver. Windows: WebView2's own DevTools
-// port (msedgedriver hangs when it has to start the app itself).
+// Linux: WebKitWebDriver through tauri-driver. Windows: the DevTools port that
+// e2e/windows-config.mjs builds into the test binary (the CI user is elevated, and
+// there WebView2 ignored the same flag from its environment variable).
 
 const DRIVER = "http://127.0.0.1:4444";
 let driver = null; // tauri-driver or, on Windows, the app
@@ -78,10 +79,7 @@ async function until(what, check, ms = 15_000) {
 
 async function openApp() {
   if (WIN) {
-    driver = spawn(app, [], {
-      stdio: "inherit",
-      env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" },
-    });
+    driver = spawn(app, [], { stdio: "inherit" });
     const page = await until("the pet window", async () => {
       assert.equal(driver.exitCode, null, "the app exited");
       const list = await fetch("http://127.0.0.1:9222/json").then((r) => r.json(), () => []);

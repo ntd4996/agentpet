@@ -63,7 +63,13 @@ jobs:
 
       - name: Build the app
         if: matrix.suite == 'e2e'
-        run: npm run tauri build -- --no-bundle
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            node e2e/windows-config.mjs > "$RUNNER_TEMP/e2e.json"
+            npm run tauri build -- --no-bundle --config "$RUNNER_TEMP/e2e.json"
+          else
+            npm run tauri build -- --no-bundle
+          fi
 
       - name: Install tauri-driver
         if: matrix.suite == 'e2e' && runner.os == 'Linux'
