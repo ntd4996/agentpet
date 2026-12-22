@@ -13,7 +13,9 @@ name = "agentpet"
 version = "0.1.20"
 dependencies = [
  "dirs 5.0.1",
+ "getrandom 0.3.4",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

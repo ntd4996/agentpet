@@ -31,7 +31,11 @@ final class SettingsModel: ObservableObject {
 
     /// Backed by `~/.agentpet/approval-gate.json` so the separate hook CLI process reads it too.
     @Published var approvalGateEnabled: Bool {
-        didSet { ApprovalGateConfig.setEnabled(approvalGateEnabled) }
+        didSet {
+            ApprovalGateConfig.setEnabled(approvalGateEnabled)
+            // Hooks installed by an older version lack PermissionRequest.
+            if approvalGateEnabled { reinstallIfInstalled(.claude) }
+        }
     }
 
     let agents = AgentCatalog.all

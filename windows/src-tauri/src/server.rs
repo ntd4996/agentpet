@@ -12,97 +12,122 @@
 //! - resolves a human conversation title from the transcript
 
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
 pub const HOOK_PORT: u16 = 47628;
 
-// Held approval requests, keyed by request id. A gated PreToolUse parks its HTTP
-// response here until the user clicks Allow/Deny (or a 10 s timeout fires).
-fn pending() -> &'static Mutex<HashMap<String, Sender<String>>> {
-    static P: OnceLock<Mutex<HashMap<String, Sender<String>>>> = OnceLock::new();
+/// How long the pet offers a permission request before leaving it to the terminal.
+pub const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+struct Reply {
+    decision: String,
+    answers: HashMap<String, Vec<String>>,
+}
+
+impl Reply {
+    fn none() -> Self {
+        Reply { decision: "none".into(), answers: HashMap::new() }
+    }
+}
+
+struct Parked {
+    session: String,
+    tx: Sender<Reply>,
+}
+
+// Permission requests whose hook is waiting for a click, keyed by request id.
+// Whoever removes an entry sends its one reply.
+fn parked() -> &'static Mutex<HashMap<String, Parked>> {
+    static P: OnceLock<Mutex<HashMap<String, Parked>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Frontend → daemon: deliver the user's decision to the parked hook request.
-pub fn resolve_approval(id: &str, decision: &str) {
-    if let Ok(mut map) = pending().lock() {
-        if let Some(tx) = map.remove(id) {
-            let _ = tx.send(decision.to_string());
-        }
-    }
+fn take_parked(id: &str) -> Option<Parked> {
+    parked().lock().ok()?.remove(id)
 }
 
-/// Opt-in whitelist: the gate stays OFF unless `~/.agentpet/approval-gate.json`
-/// exists with `{"tools":["Bash",...]}`. Same config path as the macOS app.
-pub fn gated_tools() -> HashSet<String> {
-    let Some(home) = dirs::home_dir() else { return HashSet::new() };
-    let path = home.join(".agentpet").join("approval-gate.json");
-    let Ok(data) = std::fs::read_to_string(path) else { return HashSet::new() };
-    let Ok(v) = serde_json::from_str::<Value>(&data) else { return HashSet::new() };
-    v.get("tools")
-        .and_then(|t| t.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-        .unwrap_or_default()
+fn take_parked_for(session: &str) -> Option<(String, Parked)> {
+    let mut map = parked().lock().ok()?;
+    let id = map.iter().find(|(_, p)| p.session == session)?.0.clone();
+    map.remove(&id).map(|p| (id, p))
 }
 
-fn is_gated(body: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(body) else { return false };
-    if str_of(&v, "agent") != "claude" || str_of(&v, "event") != "PreToolUse" {
-        return false;
-    }
-    let tool = str_of(&v, "tool");
-    !tool.is_empty() && gated_tools().contains(tool)
-}
-
-fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// Parks the hook's HTTP response while the pet bubble shows Allow/Deny. Runs on
-/// its own thread so the request loop is never blocked. Falls back to "ask" (the
-/// agent's normal prompt) on the 10 s timeout , never a silent allow/deny.
-fn handle_approval(app: AppHandle, body: String, req: tiny_http::Request) {
-    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-    let session = str_of(&v, "session").to_string();
-    let tool = str_of(&v, "tool").to_string();
-    let summary: String = {
-        let s = [str_of(&v, "desc"), str_of(&v, "file"), &tool]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .unwrap_or("");
-        s.chars().take(80).collect()
-    };
-    let id = format!("{}-{}", session, now_millis());
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    if let Ok(mut map) = pending().lock() {
-        map.insert(id.clone(), tx);
-    }
-
-    // Let the session surface as working, then ask the bubble for a decision.
-    handle_event(&app, &body);
-    let _ = app.emit(
-        "agent-approval",
-        serde_json::json!({ "id": id, "session": session, "tool": tool, "summary": summary }),
-    );
-
-    let decision = rx
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .unwrap_or_else(|_| "ask".to_string());
-    if let Ok(mut map) = pending().lock() {
-        map.remove(&id);
-    }
+/// Tells the windows to take the buttons away. `decided` = the user answered on
+/// the pet, so the agent is working again.
+fn emit_resolved(app: &AppHandle, id: &str, session: &str, decided: bool) {
     let _ = app.emit(
         "agent-approval-resolved",
-        serde_json::json!({ "id": id, "session": session }),
+        serde_json::json!({ "id": id, "session": session, "decided": decided }),
     );
-    let _ = req.respond(tiny_http::Response::from_string(decision));
+}
+
+/// Frontend: the user's decision, or "none" when the session was dismissed.
+pub fn resolve_approval(app: &AppHandle, id: &str, decision: &str, answers: HashMap<String, Vec<String>>) {
+    let Some(p) = take_parked(id) else { return };
+    let decided = decision == "allow" || decision == "deny";
+    emit_resolved(app, id, &p.session, decided);
+    let _ = p.tx.send(if decided { Reply { decision: decision.into(), answers } } else { Reply::none() });
+}
+
+/// The session moved on (answered in the terminal, ended, asked again): let the
+/// hook go without a decision.
+fn drop_approval(app: &AppHandle, session: &str) {
+    if let Some((id, p)) = take_parked_for(session) {
+        emit_resolved(app, &id, session, false);
+        let _ = p.tx.send(Reply::none());
+    }
+}
+
+/// A permission request our hook wants answered, if the feature is still on.
+fn approval_request(body: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let ours = str_of(&v, "agent") == "claude"
+        && str_of(&v, "event") == "PermissionRequest"
+        && v.get("approval").map_or(false, Value::is_object)
+        && crate::permission::gated_tools().contains(str_of(&v, "tool"));
+    ours.then_some(v)
+}
+
+/// Shows the request on the pet and holds the hook's HTTP response until it is
+/// answered, dropped, or timed out. Registered on the request loop, so a later
+/// event for the session always finds it; only the wait runs on its own thread.
+fn park_approval(app: &AppHandle, v: Value, req: tiny_http::Request) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let session = str_of(&v, "session").to_string();
+    let nonce = str_of(&v["approval"], "nonce").to_string();
+    drop_approval(app, &session);
+    let id = format!("{}-{}", session, NEXT.fetch_add(1, Ordering::Relaxed));
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Ok(mut map) = parked().lock() {
+        map.insert(id.clone(), Parked { session: session.clone(), tx });
+    }
+    let _ = app.emit("agent-event", serde_json::json!({
+        "agent": "claude", "state": "waiting", "session": session, "project": str_of(&v, "project"),
+        "message": "", "tool": str_of(&v, "tool"), "event": "PermissionRequest", "ts": v.get("ts"),
+        "terminalProgram": str_of(&v, "terminalProgram"), "terminalFocusUrl": str_of(&v, "terminalFocusUrl"),
+        "approval": {
+            "id": id, "tool": str_of(&v, "tool"),
+            "detail": v["approval"]["detail"], "questions": v["approval"]["questions"],
+        },
+    }));
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let reply = rx.recv_timeout(APPROVAL_WAIT).unwrap_or_else(|_| {
+            if take_parked(&id).is_some() {
+                emit_resolved(&app, &id, &session, false);
+                return Reply::none();
+            }
+            // Someone took it at the last moment, so their reply is on its way.
+            rx.recv().unwrap_or_else(|_| Reply::none())
+        });
+        let body = crate::permission::reply_json(&nonce, &reply.decision, &reply.answers);
+        let _ = req.respond(tiny_http::Response::from_string(body));
+    });
 }
 
 pub fn start(app: AppHandle) {
@@ -144,15 +169,12 @@ pub fn start(app: AppHandle) {
             Ok(s) => s,
             Err(_) => return, // another instance owns the port
         };
+        crate::permission::init_token();
         for mut req in server.incoming_requests() {
             let mut body = String::new();
             let _ = req.as_reader().read_to_string(&mut body);
-            // A gated PreToolUse blocks on the user's decision; hand it to a
-            // dedicated thread (which owns `req` and responds later) so the
-            // request loop keeps serving other events.
-            if is_gated(&body) {
-                let app = app.clone();
-                std::thread::spawn(move || handle_approval(app, body, req));
+            if let Some(v) = approval_request(&body) {
+                park_approval(&app, v, req);
                 continue;
             }
             handle_event(&app, &body);
@@ -205,6 +227,14 @@ fn handle_event(app: &AppHandle, body: &str) {
 
     if agent == "jcode" {
         track_jcode_usage(&event, &session, &project);
+    }
+
+    // Claude Code also sends Notification for the prompt that is still open.
+    if agent == "claude"
+        && event != "Notification"
+        && (crate::statemap::is_session_end(&agent, &event) || crate::statemap::state(&agent, &event).is_some())
+    {
+        drop_approval(app, &session);
     }
 
     if crate::statemap::is_session_end(&agent, &event) {

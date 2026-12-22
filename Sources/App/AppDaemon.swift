@@ -32,6 +32,18 @@ final class AppDaemon: ObservableObject {
             atPath: AgentPetPaths.baseDir, withIntermediateDirectories: true
         )
 
+        // However an approval disappears from the bubble, its hook must stop
+        // waiting; a click has already resolved it, making this a no-op.
+        store.onApprovalDropped = { requestId in
+            PendingApprovalRegistry.shared.resolve(requestId: requestId, reply: ApprovalReply(.undecided))
+        }
+        PendingApprovalRegistry.shared.onTimeout = { requestId in
+            Task { @MainActor in
+                AppDaemon.shared.store.expireApproval(requestId: requestId)
+                AppDaemon.shared.refresh()
+            }
+        }
+
         // Replay queued events with their original timestamps (not "now"), so
         // sessions that ended while the app was closed look stale and get
         // pruned immediately instead of resurrecting as "working".
@@ -65,8 +77,8 @@ final class AppDaemon: ObservableObject {
 
     /// Resolves a pending approval from the bubble UI: writes the decision to
     /// the hook and optimistically clears the pending state in the store.
-    func resolveApproval(sessionId: String, requestId: String, decision: ApprovalDecision) {
-        _ = PendingApprovalRegistry.shared.resolve(requestId: requestId, decision: decision)
+    func resolveApproval(sessionId: String, requestId: String, reply: ApprovalReply) {
+        PendingApprovalRegistry.shared.resolve(requestId: requestId, reply: reply)
         if store.resolveApproval(id: sessionId, requestId: requestId) {
             refresh()
         }

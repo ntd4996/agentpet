@@ -1,15 +1,17 @@
 import Foundation
 
-/// A gated tool call awaiting the user's allow/deny decision.
+/// A tool call or question awaiting the user's decision.
 public struct PendingApproval: Sendable, Equatable {
     public let requestId: String
     public let toolName: String
-    public let summary: String
+    public let detail: String
+    public let questions: [PermissionQuestion]
 
-    public init(requestId: String, toolName: String, summary: String) {
+    public init(requestId: String, toolName: String, detail: String, questions: [PermissionQuestion] = []) {
         self.requestId = requestId
         self.toolName = toolName
-        self.summary = summary
+        self.detail = detail
+        self.questions = questions
     }
 }
 

@@ -741,6 +741,14 @@ function initBubble() {
   phrases.value = savedTheme === "off" ? "chef" : savedTheme; // pre-port "off" → chef
   phrases.onchange = () => { localStorage.setItem("ap_theme_phrases", phrases.value); changed(); };
 
+  const gate = document.getElementById("permission-gate") as HTMLInputElement;
+  const syncGate = async () => { gate.checked = await invoke<boolean>("get_permission_gate"); };
+  void syncGate();
+  gate.onchange = async () => {
+    try { await invoke("set_permission_gate", { on: gate.checked }); } catch (e) { alert(String(e)); }
+    await syncGate();
+  };
+
   const idle = document.getElementById("idle") as HTMLInputElement;
   idle.checked = localStorage.getItem("ap_idle") !== "0";
   idle.onchange = () => { localStorage.setItem("ap_idle", idle.checked ? "1" : "0"); changed(); };
@@ -1284,6 +1292,9 @@ function applyStatic() {
   set("t-up-waiting", "Upload…");
   set("t-df-done", "Default");
   set("t-df-waiting", "Default");
+  set("t-permission", "Permission prompts");
+  set("t-permission-on", "Answer permission prompts from the pet");
+  set("t-permission-sub", "Claude Code only. Commands, file edits and questions show up on the pet; the terminal prompt keeps working.");
   set("t-agents", "Agent integrations");
   set("t-app", "About");
   set("t-version", "Version");

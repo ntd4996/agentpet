@@ -5,7 +5,7 @@
 // (erase → retype → ellipsis-cycle/shimmer), state dots, and brand icons.
 
 import { invoke } from "@tauri-apps/api/core";
-import { Session, agentLabel } from "./state";
+import { Approval, Session, agentLabel } from "./state";
 import { agentIconUrl, uiIcon } from "./icons";
 import { stateMessage, bubbleLine } from "./activity";
 import { t } from "./i18n";
@@ -356,7 +356,8 @@ export class BubbleRenderer {
     if (this.carouselTimer) { clearInterval(this.carouselTimer); this.carouselTimer = null; }
     this.carouselIds = "";
     this.compactExpanded = false;
-    this.root.classList.remove("capsule");
+    this.approvalId = "";
+    this.root.classList.remove("capsule", "asking");
     this.root.textContent = "";
   }
 
@@ -621,36 +622,135 @@ export class BubbleRenderer {
       badge.style.display = g.count > 1 ? "" : "none";
       badge.textContent = `×${g.count}`;
     }
-
-    this.syncApproval(el, s);
   }
 
-  /// Show Allow/Deny buttons on a row whose session is awaiting a gated tool
-  /// decision (the approval gate). Buttons stop propagation so they don't also
-  /// trigger the row's focus-terminal click.
-  private syncApproval(el: HTMLElement, s: Session) {
-    const ap = s.pendingApproval;
-    let box = el.querySelector<HTMLElement>(".approval");
-    if (!ap) { box?.remove(); return; }
-    if (!box) {
-      box = document.createElement("span");
-      box.className = "approval";
-      el.appendChild(box);
+  // ---- permission prompt ----
+
+  private approvalId = "";
+
+  /// The agent's open permission prompt takes over the bubble. Built once per
+  /// request, so the 500 ms render tick never resets scrolling or half-made
+  /// answers.
+  renderApproval(s: Session) {
+    const ap = s.pendingApproval!;
+    if (this.approvalId === ap.id) return;
+    this.clear();
+    this.structureSig = ""; // rows mode rebuilds from scratch afterwards
+    this.approvalId = ap.id;
+    this.root.hidden = false;
+    this.root.classList.add("asking");
+    this.root.appendChild(approvalCard(ap, s.project ? projectLabel(s.project) : ""));
+  }
+}
+
+/// The session whose prompt the pet shows: the one that has waited longest.
+/// It ignores the row cap, grouping and state filter, not the hidden agents.
+export function pendingSession(sessions: Session[]): Session | undefined {
+  const hidden = readBubbleConfig().hidden;
+  return sessions
+    .filter((s) => s.pendingApproval && !hidden.includes(s.agent))
+    .sort((a, b) => a.stateSince - b.stateSince || a.session.localeCompare(b.session))[0];
+}
+
+function make(tag: string, cls: string, text = ""): HTMLElement {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+}
+
+/// Same set as permission.rs `is_hidden`.
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
+
+/// Spells out characters that would hide or reorder text (Rust does the same
+/// for commands; question text keeps its original value for the answer).
+function visible(text: string): string {
+  return text.replace(HIDDEN, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
+}
+
+/// All text is set with textContent: it comes from the model.
+function approvalCard(ap: Approval, project: string): HTMLElement {
+  const card = make("div", "ask");
+  card.dataset.nodrag = "";
+  const decide = (decision: string, answers?: Record<string, string[]>) => {
+    card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    void invoke("resolve_approval", { id: ap.id, decision, answers });
+  };
+  // Clicks are ignored just after the buttons change: they were aimed at what
+  // was there before (another request, "Show all", the last question).
+  let armedAt = 0;
+  const rearm = () => { armedAt = Date.now() + 700; };
+  rearm();
+  const button = (label: string, cls: string, act: () => void) => {
+    const b = make("button", cls, label) as HTMLButtonElement;
+    b.onclick = () => { if (Date.now() >= armedAt) act(); };
+    return b;
+  };
+  const what = ap.questions.length ? t("Question") : ap.tool;
+  card.appendChild(make("div", "ask-title", project ? `${project} · ${what}` : what));
+  const body = card.appendChild(make("div", "ask-body"));
+
+  if (!ap.questions.length) {
+    const detail = make("div", "ask-detail", ap.detail);
+    const actions = make("div", "ask-actions");
+    const deny = button(t("Deny"), "ap-deny", () => decide("deny"));
+    const allow = button(t("Allow"), "ap-allow", () => decide("allow"));
+    // Allow only shows once everything being approved is on screen.
+    if ([...ap.detail].length <= 80 && !ap.detail.includes("\n")) {
+      actions.append(allow, deny);
+    } else {
+      detail.classList.add("folded");
+      const all = button(t("Show all"), "ap-more", () => {
+        rearm();
+        detail.classList.remove("folded");
+        all.replaceWith(allow);
+        const hint = make("span", "ask-hint", t("Scroll to the end to allow"));
+        actions.append(hint);
+        const check = () => {
+          const end = detail.clientHeight > 0 && detail.scrollTop + detail.clientHeight >= detail.scrollHeight - 4;
+          allow.disabled = !end;
+          hint.hidden = end;
+        };
+        detail.onscroll = check;
+        check();
+      });
+      actions.append(all, deny);
     }
-    if (box.dataset.id === ap.id) return; // already built for this request
-    box.dataset.id = ap.id;
-    box.innerHTML = "";
-    const btn = (label: string, cls: string, decision: string) => {
-      const b = document.createElement("button");
-      b.className = cls;
-      b.textContent = label;
-      b.onclick = (ev) => {
-        ev.stopPropagation();
-        void invoke("resolve_approval", { id: ap.id, decision });
-      };
-      return b;
-    };
-    box.appendChild(btn(t("Allow"), "ap-allow", "allow"));
-    box.appendChild(btn(t("Deny"), "ap-deny", "deny"));
+    body.append(detail, actions);
+    return card;
   }
+
+  const answers: Record<string, string[]> = {};
+  const show = (index: number) => {
+    rearm();
+    const q = ap.questions[index];
+    const last = index === ap.questions.length - 1;
+    const answer = (labels: string[]) => {
+      answers[q.question] = labels;
+      if (last) decide("allow", answers); else show(index + 1);
+    };
+    const picked = new Set<string>();
+    const scroll = make("div", "ask-scroll");
+    const actions = make("div", "ask-actions");
+    const next = button(last ? t("Send") : t("Next"), "ap-allow",
+      () => answer(q.options.map((o) => o.label).filter((l) => picked.has(l))));
+    next.hidden = true;
+    scroll.appendChild(make("div", "ask-question", visible(q.question)));
+    for (const o of q.options) {
+      const b = button("", "ask-option", () => {
+        if (!q.multiSelect) return answer([o.label]);
+        if (!picked.delete(o.label)) picked.add(o.label);
+        b.classList.toggle("picked", picked.has(o.label));
+        next.hidden = !picked.size;
+      });
+      if (q.multiSelect) b.classList.add("multi");
+      b.appendChild(make("span", "ask-label", visible(o.label)));
+      if (o.description) b.appendChild(make("span", "ask-desc", visible(o.description)));
+      scroll.appendChild(b);
+    }
+    actions.append(next, make("span", "ask-hint", t("Another answer? Type it in the terminal.")));
+    body.replaceChildren(scroll, actions);
+  };
+  show(0);
+  return card;
 }

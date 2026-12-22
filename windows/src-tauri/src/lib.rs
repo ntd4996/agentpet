@@ -5,6 +5,7 @@ pub mod hooks;
 pub mod jcode;
 pub mod jcode_usage;
 pub mod limits;
+mod permission;
 pub mod server;
 pub mod statemap;
 pub mod transcript;
@@ -372,11 +373,29 @@ fn focus_terminal(program: String, focus_url: String) {
     let _ = program;
 }
 
-/// Deliver the user's Allow/Deny decision for a gated tool call back to the
-/// parked hook request (see server::handle_approval).
+/// The user's answer to a permission request shown on the pet (see
+/// server::park_approval).
 #[tauri::command]
-fn resolve_approval(id: String, decision: String) {
-    crate::server::resolve_approval(&id, &decision);
+fn resolve_approval(
+    app: tauri::AppHandle,
+    id: String,
+    decision: String,
+    answers: Option<std::collections::HashMap<String, Vec<String>>>,
+) {
+    crate::server::resolve_approval(&app, &id, &decision, answers.unwrap_or_default());
+}
+
+#[tauri::command]
+fn get_permission_gate() -> bool {
+    !permission::gated_tools().is_empty()
+}
+
+#[tauri::command]
+async fn set_permission_gate(on: bool) -> Result<(), String> {
+    permission::set_enabled(on).map_err(|e| e.to_string())?;
+    // Hooks installed by an older version lack PermissionRequest.
+    if on { hooks::refresh_claude().map_err(|e| e.to_string())?; }
+    Ok(())
 }
 
 /// Split-pet: ensure exactly one extra pet window `pet-<projectId>` exists per
@@ -686,6 +705,8 @@ pub fn run() {
             open_url,
             focus_terminal,
             resolve_approval,
+            get_permission_gate,
+            set_permission_gate,
             sync_project_windows,
             set_lang,
             set_tray_status,

@@ -390,11 +390,11 @@ private struct GeneralTab: View {
                 }
             }
 
-            Section("Bash approval gate") {
+            Section("Permission prompts") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Approve Bash from the bubble")
-                        Text("Claude Code Bash requests show Allow/Deny in the bubble instead of the terminal.")
+                        Text("Answer permission prompts from the pet")
+                        Text("Claude Code only. Commands, file edits and questions show up on the pet; the terminal prompt keeps working.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
