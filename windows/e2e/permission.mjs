@@ -5,7 +5,7 @@
 //   node e2e/permission.mjs <path to the built agentpet binary>
 //
 // It writes to ~/.claude and ~/.agentpet, so it only runs on CI machines.
-// Needs `tauri-driver` on PATH; on Linux also WebKitWebDriver, xdotool, import.
+// Linux needs tauri-driver, WebKitWebDriver, xdotool and import on PATH.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -24,13 +24,14 @@ const config = WIN ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(h
 mkdirSync(join(config, "AgentPet"), { recursive: true });
 writeFileSync(join(config, "AgentPet", ".onboarded"), "1");
 
-// ----- WebDriver -------------------------------------------------------------
+// ----- talking to the page -----------------------------------------------------
+// Linux: WebKitWebDriver through tauri-driver. Windows: WebView2's own DevTools
+// port (msedgedriver hangs when it has to start the app itself).
 
 const DRIVER = "http://127.0.0.1:4444";
-const native = WIN && process.env.EDGEWEBDRIVER
-  ? ["--native-driver", join(process.env.EDGEWEBDRIVER, "msedgedriver.exe")] : [];
-const driver = spawn("tauri-driver", native, { stdio: "inherit" });
+let driver = null; // tauri-driver or, on Windows, the app
 let session = "";
+let cdp = null;
 
 async function wd(method, path, body) {
   const res = await fetch(DRIVER + path, {
@@ -43,16 +44,27 @@ async function wd(method, path, body) {
   if (!res.ok) throw new Error(`${method} ${path}: ${JSON.stringify(value)}`);
   return value;
 }
-const js = (script, ...args) => wd("POST", `/session/${session}/execute/sync`, { script, args });
-const invoke = async (cmd, args = {}) => {
-  const out = await wd("POST", `/session/${session}/execute/async`, {
-    script: `const [cmd, args, done] = arguments;
-      window.__TAURI__.core.invoke(cmd, args).then((v) => done({ ok: v ?? null }), (e) => done({ error: String(e) }));`,
-    args: [cmd, args],
+
+/// Runs a function body in the pet window; it may return a promise.
+async function js(body, ...args) {
+  if (!WIN) {
+    const out = await wd("POST", `/session/${session}/execute/async`, {
+      script: `const done = arguments[1];
+        (async () => (function () { ${body} }).apply(null, arguments[0]))()
+          .then((v) => done({ ok: v ?? null }), (e) => done({ error: String(e) }));`,
+      args: [args],
+    });
+    if (out.error) throw new Error(out.error);
+    return out.ok;
+  }
+  const { result, exceptionDetails } = await cdp("Runtime.evaluate", {
+    expression: `(async () => (function () { ${body} }).apply(null, ${JSON.stringify(args)}))()`,
+    awaitPromise: true, returnByValue: true,
   });
-  if (out.error) throw new Error(`${cmd}: ${out.error}`);
-  return out.ok;
-};
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  return result.value ?? null;
+}
+const invoke = (cmd, args = {}) => js("return window.__TAURI__.core.invoke(arguments[0], arguments[1])", cmd, args);
 
 async function until(what, check, ms = 15_000) {
   const end = Date.now() + ms;
@@ -65,18 +77,47 @@ async function until(what, check, ms = 15_000) {
 }
 
 async function openApp() {
-  await until("tauri-driver", () => fetch(`${DRIVER}/status`).then(() => true, () => false));
-  const made = await wd("POST", "/session", {
-    capabilities: { alwaysMatch: { "tauri:options": { application: app } } },
-  });
-  session = made.sessionId;
-  await until("the pet window", async () => {
-    for (const handle of await wd("GET", `/session/${session}/window/handles`)) {
-      await wd("POST", `/session/${session}/window`, { handle });
-      if (await js("return !!document.getElementById('bubble') && !!window.__TAURI__")) return true;
-    }
-    return false;
-  }, 60_000);
+  if (WIN) {
+    driver = spawn(app, [], {
+      stdio: "inherit",
+      env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" },
+    });
+    const page = await until("the pet window", async () => {
+      assert.equal(driver.exitCode, null, "the app exited");
+      const list = await fetch("http://127.0.0.1:9222/json").then((r) => r.json(), () => []);
+      return list.find((t) => t.type === "page" && /\/(index\.html)?$/.test(new URL(t.url).pathname));
+    }, 60_000);
+    const socket = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = fail; });
+    const waiting = new Map();
+    socket.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      waiting.get(m.id)?.(m);
+      waiting.delete(m.id);
+    };
+    let id = 0;
+    cdp = async (method, params) => {
+      const n = ++id;
+      const reply = new Promise((ok) => waiting.set(n, ok));
+      socket.send(JSON.stringify({ id: n, method, params }));
+      const m = await Promise.race([reply, sleep(30_000, { error: { message: "no answer" } }, { ref: false })]);
+      if (m.error) throw new Error(`${method}: ${m.error.message}`);
+      return m.result;
+    };
+  } else {
+    driver = spawn("tauri-driver", [], { stdio: "inherit" });
+    await until("tauri-driver", () => fetch(`${DRIVER}/status`).then(() => true, () => false));
+    const made = await wd("POST", "/session", {
+      capabilities: { alwaysMatch: { "tauri:options": { application: app } } },
+    });
+    session = made.sessionId;
+  }
+  await until("the pet page", () => js("return !!document.getElementById('bubble') && !!window.__TAURI__"), 30_000);
+}
+
+async function closeApp() {
+  if (WIN) driver.kill();
+  else await wd("DELETE", `/session/${session}`);
 }
 
 // ----- real mouse and screenshots ----------------------------------------------
@@ -265,11 +306,11 @@ try {
   await step("closing the app leaves the prompt to the terminal", async () => {
     const run = ask("Bash", { command: "echo closing" });
     await until("the card", cardShown);
-    await wd("DELETE", `/session/${session}`);
+    await closeApp();
     await noDecision(run);
     const late = await (async () => { const r = ask("Bash", { command: "echo closed" }); await noDecision(r); return r.done; })();
     assert.ok(late.ms < 5_000, `took ${late.ms} ms`);
   });
 } finally {
-  driver.kill();
+  driver?.kill();
 }
